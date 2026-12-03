@@ -17,10 +17,10 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 from . import APP_NAME, BUILD, __version__, backup, collections, compare, crash, detect, games as gamesmod, install, launch, order, presets, rnw, saves, scan, smartsort, update, updates
-from . import launcher, bootworker, pickfolder, thumbs, customgames, errorlog, gamelog, launcherdb, launchersync, perflog, selfupdate, shortcut, steamshortcut, workshop
+from . import githubmods, groups as groupsmod, launcher, bootworker, pickfolder, thumbs, customgames, errorlog, gamelog, launcherdb, launchersync, perflog, selfupdate, shortcut, steamshortcut, workshop
 from .library import Library
 from .paths import LOGO_TYPES, config_dir, fetch_best_logo, find_first, find_logo, game_version, launcher_exe, user_dirs, workshop_dirs
-from .store import GlobalSettings, Store, mod_entry, shared_to_text, text_to_shared, write_load_file
+from .store import NO_MODS_ID, GlobalSettings, Store, mod_entry, shared_to_text, text_to_shared, validate_saves_folder, write_load_file
 
 STATIC = Path(__file__).parent / "static"
 STATIC_TYPES = {"index.html": "text/html; charset=utf-8", "app.js": "text/javascript; charset=utf-8",
@@ -34,7 +34,7 @@ CSP = ("default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline';
 MAX_TREE, MAX_RESULT = 5000, 30000
 LIVE_SYNC = ("ck3", "vic3")   # games whose own files follow every change to the active playset (others: at Play)
 SYNC_ACTIONS = ("update", "activate", "autosort", "smartsort", "winner", "enable", "enable_all", "disable_all", "prune", "delete", "merge", "duplicate",
-                "undo", "redo", "restore")
+                "undo", "redo", "restore", "swap-mod")
 RESULT_CACHE = 64   # conflict answers kept per game (one per load order recently looked at)
 
 
@@ -47,11 +47,13 @@ class GameApp:
 
     def __init__(self, game, user_dir=None, workshop_dir=None, game_dir=None, game_version_=None, game_exe=None,
                  store=None, library=None, logo=None, detect_libraries=(), opener=None, autodetect=True,
-                 fetch_logos=False, auto_import_launcher=False):
+                 fetch_logos=False, auto_import_launcher=False, github=None, groups=None):
         self.game = game
         self.auto_import_launcher = auto_import_launcher
         self.cfg = config_dir(game)
+        self.github = github or githubmods.GitHubMods(self.cfg, lambda: self.user_dir)   # GitHub as a mod source (docs/27)
         self.store = store or Store(game=game)
+        self.groups = groups or groupsmod.Groups(self.cfg / groupsmod.FILE)   # named groups of the playset list: the app's own file only
         self.store.prune_empty_defaults()
         self.store.no_mods_provider = lambda: self.starting_mods([])
         self.library = library or Library(game=game)
@@ -218,7 +220,7 @@ class GameApp:
                 skipped += 1
                 continue
             order_, off, gone = launcherdb.convert(s, self.mods)
-            name = s["name"] if s["name"] not in names else f"{s['name']} (launcher)"   # two launcher playsets with one name
+            name = numbered_name(s["name"], names)   # two launcher playsets with one name: "<name> (2)", never a word that says where it came from
             pid = self.store.create(name, order_, off)
             self.store.set_origin(pid, origin)
             names.add(name)
@@ -476,10 +478,11 @@ class GameApp:
         d = self.store.data
         for pid in d["playsets"]:
             self.store.get(pid)
+        self.groups.sync(d["playsets"])   # a playset made or imported since the last look goes into the default group
         s = self.store.settings()
         mods = [{**m, "change": self.library.change(m["id"])} for m in self.mods.values()]
         return {"game": self.game.public(), "mods": mods, "removed": self.library.removed(), "tag_counts": self.library.tag_counts(), "diff": self.diff, "scan_gen": self.scan_gen,
-                "playsets": [self.store.with_history(ps) for ps in d["playsets"].values()], "trash": self.store.trash(), "no_mods": self.store.no_mods(), "fav_mods": list(self.store.data.get("fav_mods", [])), "active": d["active"],
+                "playsets": [self.store.with_history(ps) for ps in d["playsets"].values()], "trash": self.store.trash(), "no_mods": self.store.no_mods(), "fav_mods": list(self.store.data.get("fav_mods", [])), "active": d["active"], "groups": self.groups.view(d["playsets"]), "github": self.github.summary(self.mods),
                 "user_dir": str(self.user_dir or ""), "workshop_dir": str(self.workshop_dir or ""),
                 "game_root": str(self.game_root or ""), "game_version": self.game_version,
                 "game_log": str(gamelog.log_path(self.game.id)), "unread": getattr(self, "unread", []), "has_logo": bool(self.logo), "logo_pending": self.logo_pending, "include_vanilla": s["include_vanilla"],
@@ -494,6 +497,11 @@ class GameApp:
         with perflog.timed(f"{self.game.id}: load-order check", quiet=True) as t:
             res = order.compute_order(self.mods, enabled, ps["auto_sort"], self.game_version)
             t.note(mods=len(enabled))
+        gh = {f"local:{k}" for k in self.github.records()}
+        label = lambda i: "the GitHub copy" if i in gh else "the Steam copy" if (self.mods.get(i) or {}).get("source") == "workshop" else "the local copy"
+        for i in res["issues"]:
+            if i["code"] == "same_id":   # say which one is the GitHub copy
+                i["message"] = order.same_id_message(self.mods[i["module"]]["name"], label(i["module"]), label(i["related"]))
         out = {"issues": res["issues"], "notes": res["notes"], "conflicts": [], "counts": {}, "truncated": False,
                "pending": not conflicts, "game_sync": self.last_sync}
         if conflicts:
@@ -775,7 +783,14 @@ class GameApp:
             last = self.store.settings()["mod_updates_checked"]
             if 0 <= now - last < self.MOD_UPDATE_EVERY:
                 return {"skipped": True, "items": []}
-        items = updates.check(self.mods, self.workshop_dir, self.game.app_id, post or collections.default_post)
+        gh = [] if auto else self.github.check(self.mods)   # GitHub mods only on the button, never in the daily Steam check
+        try:
+            items = updates.check(self.mods, self.workshop_dir, self.game.app_id, post or collections.default_post)
+        except (ValueError, OSError) as e:
+            if not gh:
+                raise
+            items = [{"id": "", "name": "Steam Workshop", "kind": "steam-error", "status": "error", "error": str(e)}]   # GitHub's answers still count
+        items = items + gh
         if auto:
             with self.state_lock or self.lock:
                 self.store.update_settings(mod_updates_checked=int(now))
@@ -881,8 +896,109 @@ class GameApp:
         if not self.user_dir or mid not in self.mods:
             raise ValueError("Unknown mod.")
         where = install.uninstall(self.user_dir, self.mods[mid], self.cfg)
+        self.github.forget(mid.split(":", 1)[1])   # no longer tracked (the files are in the backup folder)
         self.rescan()
         return {"backup": where}
+
+    # ---- playset groups (docs/28) ----
+    def group_action(self, act, b):
+        """Change the playset groups (the app's own file; no game file, launcher or playset is touched). -> {groups, id?}"""
+        ids = list(self.store.data["playsets"])
+        g, out = self.groups, {}
+        if act == "create":
+            out["id"] = g.create(b.get("name"), b.get("icon") or "", b.get("color") or "")
+        elif act == "edit":   # name, icon and colour in one go; what is left out stays
+            g.edit(str(b.get("id", "")), b.get("name"), b.get("icon"), b.get("color"))
+        elif act == "rename":
+            g.rename(str(b.get("id", "")), b.get("name"))
+        elif act == "delete":
+            g.delete(str(b.get("id", "")))
+        elif act == "collapse":
+            g.collapse(str(b.get("id", "")), b.get("collapsed"))
+        elif act == "reorder":
+            g.reorder(b.get("ids"))
+        elif act == "move":
+            g.move(str(b.get("playset", "")), str(b.get("group", "")), ids, b.get("index"))
+        else:
+            raise KeyError(act)
+        return {**out, "groups": g.view(ids)}
+
+    # ---- GitHub mods (docs/27) ----
+    def _github_ok(self):
+        if self.game.kind != "paradox":
+            raise ValueError(f"GitHub mods are for games with a mod folder; {self.game.name} keeps its mods in its Modules folder.")
+
+    def _github_done(self, job):
+        """Runs at the end of a GitHub job (on its thread): the mod list is read again under the app's lock."""
+        with self.state_lock or self.lock:
+            self.rescan()
+
+    def github_lookup(self, b):
+        self._github_ok()
+        return self.github.lookup(str(b.get("repo", "")), str(b.get("branch") or ""))
+
+    def github_add(self, b):
+        self._github_ok()
+        return {"job": self.github.start_add(str(b.get("repo", "")), str(b.get("branch") or ""), str(b.get("folder") or ""), self._github_done)}
+
+    def github_update(self, b):
+        self._github_ok()
+        return {"job": self.github.start_update(str(b.get("id", "")), b.get("discard_changes") is True, self._github_done)}
+
+    def github_undo(self, b):
+        self._github_ok()
+        return {"job": self.github.start_undo(str(b.get("id", "")), self._github_done)}
+
+    def github_skip(self, b):
+        """Skip the version a check found: it is not offered again until a newer one appears."""
+        self._github_ok()
+        self.github.skip(str(b.get("id", "")), str(b.get("commit", "")))
+        return self.github.summary(self.mods)
+
+    def github_unskip(self, b):
+        self._github_ok()
+        self.github.unskip(str(b.get("id", "")))
+        return self.github.summary(self.mods)
+
+    def github_forget(self, b):
+        mid = str(b.get("id", ""))
+        if not mid.startswith("local:") or not self.github.forget(mid.split(":", 1)[1]):
+            raise ValueError("That mod is not tracked as a GitHub mod.")
+        return self.github.summary(self.mods)
+
+    def swap_mod(self, pid, old, new):
+        """In one playset, the GitHub copy of a mod takes the place of another copy of it (same metadata id), at the same
+        position and with the same on/off state; the playset's notes and "this wins" choices follow. Nothing on disk is
+        touched: the Steam subscription and the Workshop folder stay as they are. One Undo step."""
+        ps = self.store.get(pid)
+        m_old, m_new = self.mods.get(old), self.mods.get(new)
+        if not m_old or not m_new or old == new:
+            raise ValueError("Unknown mod.")
+        if not m_new.get("exists"):
+            raise ValueError(f"The files of {m_new['name']} were not found.")
+        if not new.startswith("local:") or new.split(":", 1)[1] not in self.github.records():
+            raise ValueError("The copy to switch to must be a mod added from GitHub.")
+        if not m_old.get("meta_id") or m_old.get("meta_id") != m_new.get("meta_id"):
+            raise ValueError("These are not two copies of the same mod (their ids differ), so one cannot replace the other.")
+        if old not in ps["mods"]:
+            raise ValueError(f"{m_old['name']} is not in this playset.")
+        had, off_old = new in ps["mods"], old in ps["disabled"]
+        mods = [m for m in ps["mods"] if m != old] if had else [new if m == old else m for m in ps["mods"]]
+        disabled = [m for m in ps["disabled"] if m not in (old, new)]
+        if had and new in ps["disabled"] and off_old:
+            disabled.append(new)       # both were off: stays off
+        elif not had and off_old:
+            disabled.append(new)       # the old copy was switched off: so is the new one
+        notes = dict(ps.get("mod_notes") or {})
+        if old in notes:
+            n = notes.pop(old)
+            notes.setdefault(new, n)
+        winners = []
+        for w in ps.get("winners") or []:
+            a, b2 = (new if x == old else x for x in w)
+            if a != b2 and [a, b2] not in winners:
+                winners.append([a, b2])
+        return self.update(pid, {"mods": mods, "disabled": disabled, "mod_notes": notes, "winners": winners})
 
     def saves_location(self, pid):
         """(folder the game will read saves from, key for the launch record)."""
@@ -902,6 +1018,82 @@ class GameApp:
         for other in list(self.store.data["playsets"]):
             self.store.update(other, record=False, separate_saves=other != pid)
         return {"home": pid, "own": [p for p in self.store.data["playsets"] if p != pid]}
+
+    # ---- bringing saves in from another playset, the game's own saves or a folder (copies only) ----
+    def game_saves_folder(self):
+        """Where the game's own saves are right now: its save folder, or `<save folder> (shared)` while a playset's own
+        folder is linked in. None when there is nothing of its own."""
+        game_saves = self.user_dir / self.game.saves_dir_name
+        aside = saves.shared_dir(game_saves)
+        if saves.is_link(game_saves):
+            return aside if aside.is_dir() and not saves.is_link(aside) else None
+        return game_saves if game_saves.is_dir() else None
+
+    def _saves_source_dir(self, pid, source):
+        """The folder an import reads from: {kind: 'playset', id} | {kind: 'game'} | {kind: 'folder', path}."""
+        if not self.game.has_saves or not self.user_dir:
+            raise ValueError(f"{self.game.name} keeps its saves itself; this app does not switch them.")
+        kind = source.get("kind") if isinstance(source, dict) else None
+        if kind == "playset":
+            other = str(source.get("id", ""))
+            if other == pid:
+                raise ValueError("That is this playset's own save folder. Choose another source.")
+            return self.playset_saves_dir(other, self.store.get(other))
+        if kind == "game":
+            folder = self.game_saves_folder()
+            if folder is None:
+                raise ValueError("The game has no saves of its own to bring in.")
+            return folder
+        if kind == "folder":
+            path = validate_saves_folder(source.get("path", ""))
+            if not path:
+                raise ValueError("Choose the folder that holds the saves.")
+            return Path(path)
+        raise ValueError("Choose where the saves come from: another playset, the game's own saves, or a folder.")
+
+    def saves_sources(self, pid):
+        """What the import menu can offer: every other playset that has saves of its own, and the game's own saves."""
+        ps = self.store.get(pid)
+        out = []
+        if not (self.game.has_saves and self.user_dir):
+            return {"sources": out, "own": 0}
+        for oid, ops in self.store.data["playsets"].items():
+            if oid == pid or not ops.get("separate_saves", True):
+                continue
+            n = saves.list_files(self.playset_saves_dir(oid, self.store.get(oid)), limit=0)["count"]
+            if n:
+                out.append({"kind": "playset", "id": oid, "name": ops["name"], "count": n})
+        g = self.game_saves_folder()
+        n = saves.list_files(g, limit=0)["count"] if g else 0
+        if n:
+            out.append({"kind": "game", "name": "The game's existing saves", "count": n})
+        # `own` = saves already in this playset's own folder. Play asks where saves come from when it is 0 and there is
+        # somewhere to take them from: switching to an empty folder otherwise looks like every save was deleted.
+        own = saves.list_files(self.playset_saves_dir(pid, ps), limit=0)["count"] if ps.get("separate_saves", True) else 0
+        return {"sources": out, "own": own}
+
+    def saves_files(self, pid, source):
+        """The save files in one source (newest first), for the tick list."""
+        folder = self._saves_source_dir(pid, source)
+        return {"folder": str(folder), **saves.list_files(folder)}
+
+    def import_saves(self, pid, source, files=None, on_clash="skip"):
+        """Copy saves into this playset's own save folder. Nothing in the source changes; a save that is replaced goes to
+        `<config>/saves-replaced/<playset>/<date>/` first. The playset always keeps a save folder of its own."""
+        ps = self.store.get(pid)
+        if pid == NO_MODS_ID:
+            raise ValueError("The playset with no mods has no saves of its own.")
+        src = self._saves_source_dir(pid, source)
+        if files is not None and not (isinstance(files, list) and all(isinstance(f, str) for f in files)):
+            raise ValueError("'files' must be a list of file names.")
+        self.check_saves_folder(ps.get("saves_folder"))
+        if not ps["separate_saves"]:
+            self.store.update(pid, record=False, separate_saves=True)
+        res = saves.import_saves(src, self.playset_saves_dir(pid, ps), files, on_clash,
+                                 backup_dir=self.cfg / "saves-replaced" / pid, stamp=time.strftime("%Y-%m-%d %H-%M-%S"))
+        gamelog.log(self.game.id, f"SAVES: playset {ps['name']!r}: copied {res['copied']} from {src} "
+                    f"(skipped {res['skipped']}, replaced {res['replaced']}, kept both {res['both']})", [])
+        return {**res, "into": str(self.playset_saves_dir(pid, ps))}
 
     def check_save_version(self, pid):
         """Raise SaveVersionWarning when the saves about to be used were made on another minor release."""
@@ -964,6 +1156,13 @@ class GameApp:
         chosen = [p["saves_folder"] for p in self.store.data["playsets"].values() if p.get("saves_folder")]
         if ps["separate_saves"]:
             self.check_saves_folder(ps.get("saves_folder"))
+            try:   # a start that cannot ask (shortcut, --play): at least say in the log why the saves look gone
+                info = self.saves_sources(pid)
+                if not info["own"] and info["sources"]:
+                    gamelog.log(self.game.id, f"SAVES: playset {ps['name']!r} has an empty save folder of its own; the game will show no saves. "
+                                f"Saves exist in: {', '.join(s['name'] for s in info['sources'])}. Bring them in from the playset's Play or settings menu.", [])
+            except Exception:
+                pass
             return saves.activate(game_saves, self.playset_saves_dir(pid, ps))
         return saves.deactivate(game_saves, [self.cfg / "saves", *chosen])   # shared: undo a playset link left by an earlier launch
 
@@ -996,6 +1195,9 @@ class GameApp:
             return self._launch_modules(pid, ps, only)
         if not self.user_dir:
             raise ValueError(f"{self.game.name} user directory not found")
+        if self.game.saves_prompt and self.game.has_saves and pid in self.store.data["playsets"] and not ps["separate_saves"]:
+            self.store.update(pid, record=False, separate_saves=True)   # this game always plays with the playset's own save folder; Play only switches the link
+            ps = self.store.get(pid)
         if not ack_version:
             self.check_save_version(pid)
         ids, problems = self._chosen(pid, only)
@@ -1019,6 +1221,19 @@ class GameApp:
         saves.record_launch(self.cfg, self.saves_location(pid)[1], self.game_version)
         return {"written": len(ids), "file": f.name, "saves": saves_note, "partial": only is not None,
                 "problems": problems, **res}
+
+
+def numbered_name(name, taken):
+    """`name`, or "<name> (2)", "<name> (3)"... when it is taken; the base is cut so the result stays within a playset name's length."""
+    if name not in taken:
+        return name
+    n = 2
+    while True:
+        suffix = f" ({n})"
+        cand = name[:60 - len(suffix)].rstrip() + suffix
+        if cand not in taken:
+            return cand
+        n += 1
 
 
 def find_playset(store, wanted):
@@ -1221,7 +1436,7 @@ class Hub:
         (a window-focus rescan that read the mods outside the lock, say) finishes on it, but it can no longer write its
         old playsets or library over the new files."""
         for a in self.apps.values():
-            for part in (getattr(a, "store", None), getattr(a, "library", None)):
+            for part in (getattr(a, "store", None), getattr(a, "library", None), getattr(a, "groups", None)):
                 if part is not None:
                     part.retired = True
         self.apps.clear()
@@ -1372,7 +1587,7 @@ def make_handler(hub):
         def _timed(self, method, run):
             path = self.path.split("?")[0]
             self._status = 0
-            quiet = path.startswith(self.QUIET) or path.endswith("/rnw/job") or not path.startswith("/api/")
+            quiet = path.startswith(self.QUIET) or path.endswith("/rnw/job") or path.endswith("/github/job") or not path.startswith("/api/")
             if quiet and not path.startswith("/api/"):
                 return run()  # the page itself and its files: not worth a line
             with perflog.timed(f"{method} {path}", quiet=quiet) as t:
@@ -1516,6 +1731,8 @@ def make_handler(hub):
                 return self._post()  # slow network/disk work must not hold the lock
             if len(parts) == 3 and parts[0] == "api" and parts[1] in hub.games and parts[2] == "rescan":
                 return self._rescan(parts[1])
+            if len(parts) == 4 and parts[0] == "api" and parts[2] == "github" and parts[3] in ("lookup", "add", "update"):
+                return self._post()   # these ask GitHub (or run git status) first: not under the lock; the job they start takes the lock when it finishes
             if len(parts) == 4 and parts[0] == "api" and parts[2] == "rnw" and parts[3] in ("new", "remove", "pick"):
                 return self._post()   # these first run one of the generator's commands (or wait for the folder window): not under the lock
             with hub.lock:
@@ -1555,6 +1772,8 @@ def make_handler(hub):
                     if parts[:2] == ["api", "playsets"] and len(parts) == 4 and parts[3] == "share-text":
                         doc = app.store.share(parts[2], app.mods, app.game.id)
                         return self._send(200, {"name": doc["name"], "text": shared_to_text(doc)})
+                    if parts == ["api", "github", "job"]:
+                        return self._send(200, {"job": app.github.status()})
                     if parts == ["api", "launcher"]:
                         return self._send(200, app.launcher_info())
                     if parts == ["api", "diagnose"]:
@@ -1705,12 +1924,23 @@ def make_handler(hub):
                     return self._send(200, app.import_collection(str(b.get("url", "")), getattr(self.server, "collection_post", None)))
                 if parts == ["api", "pick-saves-folder"]:   # the system's folder window; waits for the user (no lock)
                     return self._send(200, (getattr(self.server, "pick_folder", None) or pickfolder.pick_folder)(
-                        "Choose the folder for this playset's saves", str(b.get("start") or "")))
+                        str(b.get("title") or "Choose the folder for this playset's saves")[:100], str(b.get("start") or "")))
                 if parts == ["api", "mod-updates"]:
                     auto = b.get("auto") is True
                     if auto and not hub.settings.get()["mod_update_alerts"]:
                         return self._send(200, {"skipped": True, "items": []})   # the setting is off: no network
                     return self._send(200, app.mod_updates(getattr(self.server, "collection_post", None), auto=auto))
+                if parts[:2] == ["api", "playset-groups"] and len(parts) == 3:
+                    try:
+                        return self._send(200, app.group_action(parts[2], b))
+                    except KeyError:
+                        return self._send(404, {"error": "unknown group action"})
+                if parts[:2] == ["api", "github"] and len(parts) == 3:
+                    act = parts[2]
+                    if act in ("lookup", "add", "update", "undo", "forget", "skip", "unskip"):
+                        return self._send(200, getattr(app, "github_" + act)(b))
+                    if act == "cancel":
+                        return self._send(200, {"job": app.github.cancel()})
                 if parts == ["api", "downloads"]:
                     return self._send(200, app.download(b.get("ids"), str(b.get("method", "steam"))))
                 if parts == ["api", "downloads", "retry"]:
@@ -1751,12 +1981,20 @@ def make_handler(hub):
                         res = job()
                         with hub.lock:
                             return self._send(200, app.smart_sort_apply(pid, res))
+                    if act == "swap-mod":   # {from, to}: the GitHub copy takes the other copy's place in this playset
+                        return self._send(200, app.swap_mod(pid, str(b.get("from", "")), str(b.get("to", ""))))
                     if act == "enable":
                         return self._send(200, app.enable(pid, str(b.get("id"))))
                     if act in ("enable_all", "disable_all", "prune"):
                         return self._send(200, app.bulk(pid, act))
                     if act == "saves-home":
                         return self._send(200, app.saves_home(pid))
+                    if act == "saves-sources":
+                        return self._send(200, app.saves_sources(pid))
+                    if act == "saves-files":
+                        return self._send(200, app.saves_files(pid, b.get("source")))
+                    if act == "import-saves":
+                        return self._send(200, app.import_saves(pid, b.get("source"), b.get("files"), str(b.get("on_clash", "skip"))))
                     if act == "save-preset":
                         return self._send(200, app.save_preset(pid, str(b.get("id", "")), str(b.get("name", ""))))
                     if act == "launch":
@@ -1773,6 +2011,8 @@ def make_handler(hub):
                 self._send(413, {"error": str(e)})
             except collections.RateLimited as e:   # the page shows a countdown until Steam may be asked again
                 self._send(429, {"error": str(e), "retry_in": e.seconds, "rate_limit": "steam"})
+            except githubmods.Dirty as e:   # the page asks, then repeats the request with discard_changes
+                self._send(409, {"error": str(e), "dirty": e.files[:20], "needs_discard": True})
             except (ValueError, install.UnsafeArchive) as e:
                 self._send(400, {"error": str(e)})
             except Exception as e:  # surface to UI rather than hang the request

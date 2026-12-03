@@ -1,0 +1,71 @@
+{
+  "format": "modmanager-preset",
+  "id": "hoi4-the-official-kaiserreich-collection",
+  "game": "hoi4",
+  "name": "The Official Kaiserreich Collection",
+  "status": "unverified",
+  "description": "From the Steam Workshop collection 1540696322. Kaiserreich: Legacy of the Weltkrieg This is the Official Kaiserreich Collection, containing all mods and submods developed by the Kaiserreich Team for Hearts of Iron IV. Some items in this collection require specific base game DLC to function correctly. Only subscribe to the submods compatible with the DLC you own. Ids come from the collection (public, Hearts of Iron IV); not tested in a game.",
+  "source": "https://steamcommunity.com/sharedfiles/filedetails/?id=1540696322",
+  "mods": [
+    {
+      "workshop_id": "1521695605",
+      "name": "Kaiserreich"
+    },
+    {
+      "workshop_id": "1360299796",
+      "name": "Kaiserreich Music"
+    },
+    {
+      "workshop_id": "1721585687",
+      "name": "Kaiserreich Music Internationales"
+    },
+    {
+      "workshop_id": "1721597650",
+      "name": "Kaiserreich Music Kaisercat"
+    },
+    {
+      "workshop_id": "2364431052",
+      "name": "Kaiserreich Models - Base Game"
+    },
+    {
+      "workshop_id": "2364383431",
+      "name": "Kaiserreich Models - Axis Armor DLC"
+    },
+    {
+      "workshop_id": "2364382040",
+      "name": "Kaiserreich Models - La Résistance DLC"
+    },
+    {
+      "workshop_id": "2364428411",
+      "name": "Kaiserreich Models - Allied Armor DLC"
+    },
+    {
+      "workshop_id": "2364383134",
+      "name": "Kaiserreich Models - Battle for the Bosporus DLC"
+    },
+    {
+      "workshop_id": "3006782869",
+      "name": "Kaiserreich Models - Eastern Front Planes Pack DLC"
+    },
+    {
+      "workshop_id": "2546443097",
+      "name": "Kaiserreich Models - No Step Back DLC"
+    },
+    {
+      "workshop_id": "2956284007",
+      "name": "Kaiserreich Models - By Blood Alone DLC"
+    },
+    {
+      "workshop_id": "3048778600",
+      "name": "Kaiserreich Models - Arms Against Tyranny DLC"
+    },
+    {
+      "workshop_id": "3205649576",
+      "name": "Kaiserreich Models - Trial of Allegiance DLC"
+    },
+    {
+      "workshop_id": "3383695570",
+      "name": "Kaiserreich Models - Götterdämmerung DLC"
+    }
+  ]
+}

@@ -73,7 +73,8 @@ class Play(Base):
                 a = self.app(g, root)
                 pid = a.store.create("T", ["local:A"], separate_saves=False)
                 a.store.update(pid, launch_args=["-debug_mode"])
-                with mock.patch.object(launch.subprocess, "Popen") as po, mock.patch.object(launch.webbrowser, "open") as op:
+                with mock.patch.object(launch.subprocess, "Popen") as po, mock.patch.object(launch.webbrowser, "open") as op, \
+                        mock.patch("modmanager.saves._create_link"):   # Victoria 3 always links the playset's own saves; the link is not what this checks
                     res = a.launch(pid, ack_version=True)
                 op.assert_not_called()
                 self.assertEqual(res["via"], "exe")

@@ -18,7 +18,7 @@ Everything the app does for a game is tested against fake installs. These are th
 3. **Play**: make a playset with 2-3 mods and press **Play** with Steam running. Does the game start without the Paradox launcher window? Does its mod list show exactly the playset's mods, in order? (Victoria 3, Bannerlord: this is the check still open.)
 4. **Order**: reorder, Play again; does the in-game load order follow?
 5. **Launch arguments**: add `-debug_mode` to a playset's arguments, Play; does the game receive it?
-6. **Saves**: Play a playset with its own saves: the game's save list shows only that playset's saves. Play the playset that keeps the game's saves: the old saves are back and `save games (shared)` is gone.
+6. **Saves**: Play a playset with its own saves: the game's save list shows only that playset's saves. Play the playset that keeps the game's saves: the old saves are back and `save games (shared)` is gone. **Victoria 3** (always its own folder): press Play on a playset, pick *Bring saves in* > *The game's existing saves*, Import, then Play; do the saves show in the game's list, and are the originals still in `save games (shared)`? **Not yet confirmed on a real PC.**
 7. **Conflicts**: pick two mods you know overlap. Does the winner shown match the game?
 8. **Base-game comparison**: turn it on in Settings; are the "Base game" overrides sensible and the first analysis fast enough?
 

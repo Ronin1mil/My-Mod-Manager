@@ -227,7 +227,11 @@ class Boot(_Base):
         self.assertGreater(per_game[0], per_game[1], "the game with more work gets more workers")
         self.assertEqual(per_game[1], 1)
         self.assertTrue(all(j["playsets"] for _, j in parts), "no empty worker")
-        self.assertTrue(2 <= bootworker.worker_count() <= 6)
+        self.assertTrue(2 <= bootworker.worker_count() <= bootworker.MAX_PROCS)
+        for cores, free, want in ((1, 0, 2), (8, 0, 7), (64, 0, 16), (16, 8000, 15), (16, 1200, 3), (16, 100, 2)):
+            with mock.patch.object(bootworker.os, "cpu_count", return_value=cores), \
+                    mock.patch.object(bootworker, "free_memory_mb", return_value=free):
+                self.assertEqual(bootworker.worker_count(), want, (cores, free))
 
     def test_boot_does_nothing_for_a_game_never_used(self):
         from modmanager.server import boot

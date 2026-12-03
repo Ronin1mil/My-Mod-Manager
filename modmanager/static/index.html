@@ -13,10 +13,12 @@
  <div class="pbar" id="blockbar"><i></i></div><div class="mut" id="blocknum"></div>
  <p class="mut">Please wait, the window cannot be used until this finishes.</p></div></div>
 <div id="app">
+ <div id="sidegrip" title="Drag to change the width of this column; double-click for the usual width" role="separator" aria-orientation="vertical"></div>
  <aside id="side">
   <div class="logo" id="logo"></div>
   <select id="game" aria-label="Game"></select>
-  <div class="side-h">Playsets</div>
+  <div class="side-h">Playsets <button id="newgrp" class="sm" title="Make a group to keep playsets together in this list (only in this app)">+ Group</button></div>
+  <input type="search" id="psq" placeholder="Find a playset…" aria-label="Find a playset" hidden>
   <div id="psfixed"></div>
   <div id="pslist"></div>
   <div class="side-btns"><button id="new">+ New</button><button id="imp">Import</button><input type="file" id="impf" accept=".json,.txt,text/plain" hidden></div>
@@ -30,6 +32,7 @@
    <label class="chk" title="Keep dependencies loading first automatically (Sort now also orders mods that overwrite each other)"><input type="checkbox" id="auto"> Auto-sort</label>
    <button id="sortnow" title="Reorder so dependencies load first, then so mods that overwrite each other load in a sensible order (a report says why)">Sort now</button>
    <button id="installbtn">Install mod…</button><input type="file" id="installf" accept=".zip,.tar,.gz,.tgz,.bz2,.tbz2,.xz,.txz" hidden>
+   <button id="ghbtn" title="Add a public GitHub repository as a local mod that this app can keep up to date">Add from GitHub…</button>
    <span class="menuwrap"><button id="toolsbtn" aria-haspopup="true" aria-expanded="false">Tools ▾</button>
     <div id="toolsmenu" class="menu" hidden>
      <button id="rescan" title="Read this game's mod folders again">Refresh<small>Read this game's mod folders again</small></button>

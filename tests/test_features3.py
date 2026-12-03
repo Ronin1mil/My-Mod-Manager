@@ -44,6 +44,11 @@ class Saves(unittest.TestCase):
             self.assertEqual(saves.header_version(f), "1.14.2")
             f.write_bytes(b"\x00\x01\x02binary only")
             self.assertEqual(saves.header_version(f), "")
+            # binary save (CK3 autosave_exit): the version is a plain string among the first bytes
+            f.write_bytes(b"SAV010360f146a400008aee\nU1\x01\x00\x03\x00\x05\x01\x00\x0c\x00\x13\x00\x00\x00\xee\x00\x01\x00\x0f\x00\x08\x001.21.0.3`4\x01\x00" + b"x" * 600 + b" 9.9.9.9 ")
+            self.assertEqual(saves.header_version(f), "1.21.0.3")
+            f.write_bytes(b"SAV0103\n" + b"x" * 600 + b" 9.9.9.9 ")   # a number far into the data is not the version
+            self.assertEqual(saves.header_version(f), "")
 
     @unittest.skipIf(sys.platform == "win32", "symlink test")
     def test_deactivate_only_undoes_our_link(self):

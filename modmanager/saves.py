@@ -152,8 +152,106 @@ def deactivate(game_saves, managed_root):
     return f"unlinked:{target}"
 
 
+# ---- bringing saves in from another place (copy only; nothing in the source is touched) ----
+MAX_LISTED = 500   # files shown per source in the import menu
+
+
+def _overlaps(a, b):
+    """True when folder `a` is `b`, is inside it, or holds it."""
+    a, b = os.path.normcase(os.path.realpath(str(a))), os.path.normcase(os.path.realpath(str(b)))
+    return a == b or a.startswith(b + os.sep) or b.startswith(a + os.sep)
+
+
+def list_files(folder, limit=MAX_LISTED):
+    """The save files in `folder` (sub-folders included, links never followed): {count, files: [{path, size, mtime}]},
+    newest first. `path` is relative to `folder` with forward slashes. A missing folder has none."""
+    out, folder = [], Path(folder)
+    if not folder.is_dir() or is_link(folder):
+        return {"count": 0, "files": []}
+    stack = [folder]
+    while stack:
+        here = stack.pop()
+        try:
+            entries = list(os.scandir(str(here)))
+        except OSError:
+            continue
+        for e in entries:
+            if is_link(e.path):
+                continue
+            if e.is_dir(follow_symlinks=False):
+                stack.append(Path(e.path))
+            elif e.is_file(follow_symlinks=False):
+                try:
+                    st = e.stat(follow_symlinks=False)
+                except OSError:
+                    continue
+                out.append({"path": Path(e.path).relative_to(folder).as_posix(), "size": st.st_size, "mtime": int(st.st_mtime)})
+    out.sort(key=lambda f: (-f["mtime"], f["path"]))
+    return {"count": len(out), "files": out[:limit]}
+
+
+def _safe_rel(rel):
+    p = Path(str(rel))
+    if p.is_absolute() or p.anchor or not p.parts or ".." in p.parts or p.drive or str(rel).startswith(("/", "\\")):
+        raise ValueError(f"Not a save file in that folder: {rel}")
+    return p
+
+
+def import_saves(source, dest, files=None, on_clash="skip", backup_dir=None, stamp=""):
+    """Copy saves from `source` into `dest` (both folders). `files` = relative paths to bring (None = every file).
+    A file that is already in `dest` is handled by `on_clash`: 'skip' (keep what is there), 'both' (the new one gets
+    ' (2)' ... in its name) or 'replace' (the old one is first moved into `backup_dir`/<stamp>/, never deleted).
+    Returns {copied, skipped, replaced, both, backup}. The source is only read; links are never followed."""
+    source, dest = Path(source), Path(dest)
+    if on_clash not in ("skip", "both", "replace"):
+        raise ValueError("Choose what to do with a save that is already there: keep it, keep both, or replace it.")
+    if not source.is_dir() or is_link(source):
+        raise ValueError(f"There are no saves in {source}.")
+    if _overlaps(source, dest):
+        raise ValueError("The saves to bring in are in this playset's own save folder already. Choose another source.")
+    if files is None:
+        rels = [Path(f["path"]) for f in list_files(source, limit=10 ** 9)["files"]]
+    else:
+        rels = [_safe_rel(f) for f in files]
+    if not rels:
+        raise ValueError(f"There are no saves in {source}.")
+    dest.mkdir(parents=True, exist_ok=True)
+    res = {"copied": 0, "skipped": 0, "replaced": 0, "both": 0, "backup": ""}
+    backup_root = (Path(backup_dir) / (stamp or "replaced")) if backup_dir else None
+    import shutil
+    for rel in rels:
+        src = source / rel
+        if is_link(src) or any(is_link(source / p) for p in rel.parents if str(p) not in ("", ".")) or not src.is_file():
+            res["skipped"] += 1
+            continue
+        target = dest / rel
+        target.parent.mkdir(parents=True, exist_ok=True)
+        if os.path.lexists(str(target)):
+            if on_clash == "skip":
+                res["skipped"] += 1
+                continue
+            if on_clash == "both":
+                n = 2
+                while os.path.lexists(str(target)):
+                    target = target.with_name(f"{rel.stem} ({n}){rel.suffix}")
+                    n += 1
+                res["both"] += 1
+            else:
+                if backup_root is None:
+                    raise ValueError("Replacing needs a backup folder.")
+                kept = backup_root / rel
+                kept.parent.mkdir(parents=True, exist_ok=True)
+                shutil.move(str(target), str(kept))
+                res["replaced"] += 1
+                res["backup"] = str(backup_root)
+        shutil.copy2(str(src), str(target))
+        res["copied"] += 1
+    return res
+
+
 # ---- which game version were these saves made with? ----
 _HEADER_VERSION = re.compile(rb'(?:game_)?version\s*=\s*"?[^"\d\r\n]{0,40}?(\d+\.\d+(?:\.\d+){0,2})')
+_BINARY_VERSION = re.compile(rb'(?<![\d.])(\d{1,2}\.\d{1,3}\.\d{1,2}\.\d{1,2})(?![\d.])')
 _PLAIN = re.compile(r"^(\d+)\.(\d+)")
 
 
@@ -172,7 +270,15 @@ def header_version(path, limit=16384):
     except OSError:
         return ""
     m = _HEADER_VERSION.search(head)
-    return m.group(1).decode() if m else ""
+    if m:
+        return m.group(1).decode()
+    # Binary saves (CK3's autosave_exit.ck3) have no `version="..."` text; the game version sits among the first bytes
+    # as a plain four-part string. Only the start is searched so a number inside save data is never taken for it.
+    if head.startswith(b"SAV"):
+        m = _BINARY_VERSION.search(head[:512])
+        if m:
+            return m.group(1).decode()
+    return ""
 
 
 def latest_save(saves_dir):

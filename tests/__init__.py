@@ -39,3 +39,14 @@ from modmanager import steamshortcut as _steamshortcut  # noqa: E402
 
 REAL_STEAM_ROOT = _steamshortcut.steam_root
 _steamshortcut.steam_root = lambda: None
+
+# Nor may a test find the real Steam libraries, games or logos. Besides steam_roots() (whose list starts with the real
+# C:/Program Files (x86)/Steam), the search also reads Steam's path from the Windows registry and guesses
+# <drive>:/SteamLibrary on every local drive; on a PC with Steam that found the real installs and the real logo cache.
+# Tests that need a Steam folder patch steam_roots themselves; the real functions stay reachable below.
+from modmanager import paths as _paths  # noqa: E402
+
+REAL_STEAM_ROOTS, REAL_REGISTRY_STEAM_ROOTS, REAL_DRIVE_GUESSES = _paths.steam_roots, _paths.registry_steam_roots, _paths.drive_guesses
+_paths.steam_roots = lambda: []
+_paths.registry_steam_roots = lambda: []
+_paths.drive_guesses = lambda: []

@@ -18,13 +18,14 @@ MAX_NAME, MAX_NOTES, MAX_MODS = 60, 2000, 5000
 DEFAULTS = {"notes": "", "launch_args": [], "auto_sort": True, "separate_saves": False, "favorite": False,
             "winners": [],   # [[winner id, loser id]]: "this mod must load after that one" chosen in the Conflicts tab
             "mod_notes": {},   # {mod id: why it is here, or why it is switched off}: the user's own words, per playset
-            "saves_folder": ""}   # with separate_saves: a folder the user chose for this playset's saves ("" = the app's own)
+            "saves_folder": "",   # with separate_saves: a folder the user chose for this playset's saves ("" = the app's own)
+            "ask_saves": True}    # games with saves_prompt (Victoria 3): Play first asks where this playset's saves come from
 MAX_MOD_NOTE, MAX_MOD_NOTES = 300, 2000
 
 
 # Undo: the fields of a playset that an edit can change. Before each edit they are kept (per playset, newest last), so
 # Undo puts the playset back as it was; Redo goes forward again until a new edit is made.
-UNDO_FIELDS = ("name", "mods", "disabled", "notes", "launch_args", "auto_sort", "separate_saves", "favorite", "winners", "mod_notes", "saves_folder")
+UNDO_FIELDS = ("name", "mods", "disabled", "notes", "launch_args", "auto_sort", "separate_saves", "favorite", "winners", "mod_notes", "saves_folder", "ask_saves")
 UNDO_DEPTH = 30
 TRASH_DEPTH = 10   # deleted playsets kept so Restore can bring them back
 
@@ -38,7 +39,7 @@ UI_TEXT = ("small", "normal", "large", "xlarge")
 UI_IMG = UI_TEXT
 GLOBAL_DEFAULTS = {"auto_update_check": False, "dismissed_update": "", "last_game": "", "fetch_logos": True,
                    "auto_import_launcher": True, "show_import_button": True, "shortcut_asked": False, "update_first": False,
-                   "mod_update_alerts": False}   # ask Steam once a day which Workshop mods were updated (off: no network by default)
+                   "mod_update_alerts": False, "sidebar_width": 0}   # ask Steam once a day which Workshop mods were updated (off: no network by default)
 
 
 def _defaults():
@@ -210,7 +211,7 @@ class Store:
                 raise ValueError("'winners' must be a list of [winner, loser] mod id pairs.")
             clean["winners"] = list(dict.fromkeys(tuple(x) for x in w))
             clean["winners"] = [list(x) for x in clean["winners"]]
-        for k in ("auto_sort", "separate_saves", "favorite"):
+        for k in ("auto_sort", "separate_saves", "favorite", "ask_saves"):
             if k in fields:
                 if not isinstance(fields[k], bool):
                     raise ValueError(f"'{k}' must be true or false.")
@@ -499,6 +500,8 @@ class GlobalSettings:
             if k not in GLOBAL_DEFAULTS or not isinstance(v, type(GLOBAL_DEFAULTS[k])):
                 raise ValueError(f"Invalid setting '{k}'.")
             if isinstance(v, str) and len(v) > 40:
+                raise ValueError(f"Invalid value for '{k}'.")
+            if k == "sidebar_width" and (isinstance(v, bool) or not (v == 0 or 200 <= v <= 600)):   # 0 = the default width
                 raise ValueError(f"Invalid value for '{k}'.")
             clean[k] = v
         self.data.update(clean)

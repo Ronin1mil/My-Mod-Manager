@@ -279,7 +279,22 @@ class PlaysetsJson(GameCase):
         self.assertEqual(first["mods"], ["ws:111", "local:local_one", "ws:999"])
         self.assertEqual(first["disabled"], ["ws:999"])
         self.assertEqual(by["Local only"]["mods"], ["local:local_one"])
-        self.assertIn("Initial playset (launcher)", by)  # the second playset with the same name is not lost
+        self.assertIn("Initial playset (2)", by)  # the second playset with the same name is not lost, under a plain number
+        self.assertFalse([n for n in by if "(launcher)" in n])   # no playset the app makes is ever called "... (launcher)"
+        self.post("/api/launcher/import", {})   # importing again, and again, adds no "(launcher) (launcher)" chain
+        self.post("/api/launcher/import", {})
+        self.assertFalse([p["name"] for p in self.req("GET", "/api/state")[1]["playsets"] if "(launcher)" in p["name"]])
+
+    def test_numbered_name_is_unique_and_fits_a_playset_name(self):
+        from modmanager.server import numbered_name
+        from modmanager.store import MAX_NAME, validate_name
+        self.assertEqual(numbered_name("A", {"B"}), "A")
+        self.assertEqual(numbered_name("A", {"A"}), "A (2)")
+        self.assertEqual(numbered_name("A", {"A", "A (2)", "A (3)"}), "A (4)")
+        long = "x" * MAX_NAME
+        n = numbered_name(long, {long})
+        self.assertEqual(validate_name(n), n)
+        self.assertTrue(n.endswith(" (2)") and len(n) <= MAX_NAME)
 
 
 class NoEmptyDefaults(unittest.TestCase):

@@ -42,10 +42,40 @@ def main():
     sys.stdout.buffer.flush()
 
 
+MAX_PROCS = 16   # beyond this each extra process mostly adds start-up cost and memory
+MB_PER_PROC = 400   # what one worker may take (Python itself plus the parse cache and one playset's files)
+
+
+def free_memory_mb():
+    """Memory the PC has free right now, in MB; 0 when it cannot be found (then the core count alone decides)."""
+    try:
+        if sys.platform == "win32":
+            import ctypes
+
+            class Status(ctypes.Structure):
+                _fields_ = [("length", ctypes.c_ulong), ("load", ctypes.c_ulong), ("total", ctypes.c_ulonglong),
+                            ("avail", ctypes.c_ulonglong), ("pt", ctypes.c_ulonglong), ("pa", ctypes.c_ulonglong),
+                            ("vt", ctypes.c_ulonglong), ("va", ctypes.c_ulonglong), ("ve", ctypes.c_ulonglong)]
+            s = Status()
+            s.length = ctypes.sizeof(Status)
+            if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(s)):
+                return int(s.avail // (1024 * 1024))
+        elif hasattr(os, "sysconf"):
+            return int(os.sysconf("SC_AVPHYS_PAGES") * os.sysconf("SC_PAGE_SIZE") // (1024 * 1024))
+    except Exception:
+        pass
+    return 0
+
+
 def worker_count():
-    """How many workers at once. Measured on an 8-core Ryzen with 33 playsets in 3 games: 1 process per game 26 s
-    (CK3 alone holds it up), 5-7 processes ~18 s, more than that no faster (each one also loads the parse cache)."""
-    return max(2, min(6, (os.cpu_count() or 2) // 2))
+    """How many workers at once: every core but one (the app and the browser keep that one), at least 2, at most
+    MAX_PROCS, and no more than the free memory allows. `split` never makes more workers than there are playsets.
+    (On an 8-core Ryzen with 33 playsets in 3 games: 1 process per game 26 s, 5-7 processes ~18 s.)"""
+    n = max(2, min(MAX_PROCS, (os.cpu_count() or 2) - 1))
+    mem = free_memory_mb()
+    if mem:
+        n = min(n, max(2, mem // MB_PER_PROC))
+    return n
 
 
 def split(jobs, k):

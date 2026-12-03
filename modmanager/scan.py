@@ -10,7 +10,7 @@ from .descriptor import META_PATHS, parse_descriptor, parse_metadata
 
 SKIP_TOP = {".metadata", "metadata", ".git"}
 SKIP_ROOT_FILES = {"descriptor.mod", "metadata.json", "thumbnail.png", "thumbnail.jpg", "readme.md",
-                   "readme.txt", "license", "license.md", "changelog.md"}
+                   "readme.txt", "license", "license.md", "changelog.md", ".gitignore", ".gitattributes"}
 DEFAULT_DEF_DIRS = ("common", "events")  # script folders where top-level keys are definitions
 PATCH_PREFIX = re.compile(r"^(REPLACE_OR_CREATE|TRY_REPLACE|REPLACE|INJECT_OR_CREATE|TRY_INJECT|INJECT):(.+)$")
 LOC_LINE = re.compile(r"^\s*([A-Za-z0-9_.'\-]+):\d*\s+\"")
@@ -369,7 +369,8 @@ def loc_keys(text):
     return out
 
 
-WORKERS = 12   # file reads in flight at once: on Windows most of the time is waiting for the disk and the antivirus
+# file reads in flight at once: one per core (more made the whole PC lag), at least 2
+WORKERS = max(2, os.cpu_count() or 2)
 
 
 def _adaptive_map(fn, items, per_item_slow, trial=8):

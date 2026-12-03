@@ -852,5 +852,40 @@ class Route(GameCase):
         self.assertFalse(res["hub"]["enabled"])
 
 
+class CancelWhileStarting(unittest.TestCase):
+    """Cancel pressed after the job started but before its program was running found no process to kill, so the
+    program ran to the end. Now the job kills it as soon as it starts."""
+
+    def test_cancel_before_the_program_starts_still_kills_it(self):
+        import io
+        import threading
+        gate, killed = threading.Event(), []
+
+        class Proc:
+            pid = 0
+
+            def __init__(self):
+                self.stdout = io.StringIO("")
+
+            def wait(self):
+                return 0
+
+        def popen(*a, **k):
+            gate.wait(5)   # the program is still starting while Cancel is pressed
+            return Proc()
+
+        jobs = rnw.Jobs(popen=popen)
+        with mock.patch.object(rnw, "_kill_tree", side_effect=killed.append):
+            jobs.start("world", "test", ["x"], ".")
+            jobs.cancel()
+            self.assertEqual(killed, [])        # nothing to kill yet
+            gate.set()
+            end = time.time() + 5
+            while jobs.job["state"] == "running" and time.time() < end:
+                time.sleep(0.01)
+        self.assertEqual(len(killed), 1)
+        self.assertEqual(jobs.job["state"], "cancelled")
+
+
 if __name__ == "__main__":
     unittest.main()

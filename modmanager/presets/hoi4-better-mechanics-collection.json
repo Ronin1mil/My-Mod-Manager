@@ -1,0 +1,199 @@
+{
+  "format": "modmanager-preset",
+  "id": "hoi4-better-mechanics-collection",
+  "game": "hoi4",
+  "name": "Better Mechanics Collection",
+  "status": "unverified",
+  "description": "From the Steam Workshop collection 2994645469. Better Mechanics Collection! Better Mechanics is a modular series of submods designed to make HOI4 feel better, not different — smarter AI, deeper combat, improved production, supply, and much more. Built with high compatibility in mind, BMS works seamlessly with most major mods (Kaiserreich, TNO, MD, RON, and more) or in vanilla games. Whether it’s 1936, 1949, or a custom scen… Ids come from the collection (public, Hearts of Iron IV); not tested in a game.",
+  "source": "https://steamcommunity.com/sharedfiles/filedetails/?id=2994645469",
+  "mods": [
+    {
+      "workshop_id": "2835509087",
+      "name": "Better Mechanics : Supply Replenishment"
+    },
+    {
+      "workshop_id": "2852740673",
+      "name": "Better Mechanics : Buttons"
+    },
+    {
+      "workshop_id": "2938290655",
+      "name": "Better Mechanics : GFX Rework"
+    },
+    {
+      "workshop_id": "2983285066",
+      "name": "Better Mechanics : Technology Spread"
+    },
+    {
+      "workshop_id": "2983516043",
+      "name": "Better Mechanics : Civillian and Military Laws"
+    },
+    {
+      "workshop_id": "2984937408",
+      "name": "Better Mechanics : Frontline AI | Updated"
+    },
+    {
+      "workshop_id": "2993132544",
+      "name": "Better Mechanics : More Spies"
+    },
+    {
+      "workshop_id": "2994638916",
+      "name": "Better Mechanics : Combat"
+    },
+    {
+      "workshop_id": "2996504479",
+      "name": "Better Mechanics : AI Divisions"
+    },
+    {
+      "workshop_id": "2996942228",
+      "name": "Better Mechanics : Production"
+    },
+    {
+      "workshop_id": "3007217904",
+      "name": "Better Mechanics : The Agency"
+    },
+    {
+      "workshop_id": "3008681235",
+      "name": "Better Mechanics : AI Designs"
+    },
+    {
+      "workshop_id": "3009241301",
+      "name": "Better Mechanics : Camera"
+    },
+    {
+      "workshop_id": "3009437701",
+      "name": "Better Mechanics  : Optimization"
+    },
+    {
+      "workshop_id": "3010037573",
+      "name": "[PAUSED FOR 1.19] Better Mechanics : Division Designer"
+    },
+    {
+      "workshop_id": "3021465796",
+      "name": "Better Mechanics : Economic Scales"
+    },
+    {
+      "workshop_id": "3034632572",
+      "name": "Better Mechanics : Training and Experience"
+    },
+    {
+      "workshop_id": "3070995878",
+      "name": "Better Mechanics : Battalion Limiter"
+    },
+    {
+      "workshop_id": "3071265258",
+      "name": "Better Mechanics : Tactical Warfare"
+    },
+    {
+      "workshop_id": "3132697120",
+      "name": "Better Mechanics : War Exhaustion"
+    },
+    {
+      "workshop_id": "3139707147",
+      "name": "Better Mechanics : Battle Indicators"
+    },
+    {
+      "workshop_id": "3152904675",
+      "name": "Better Mechanics : Elite Forces"
+    },
+    {
+      "workshop_id": "3206147228",
+      "name": "Better Mechanics : State Categories"
+    },
+    {
+      "workshop_id": "3217205852",
+      "name": "Better Mechanics : Officer Corps"
+    },
+    {
+      "workshop_id": "3255803991",
+      "name": "Better Mechanics : Strategic View"
+    },
+    {
+      "workshop_id": "3256421597",
+      "name": "Better Mechanics : Commanders Limit"
+    },
+    {
+      "workshop_id": "3277805669",
+      "name": "Better Mechanics : Custom Rules"
+    },
+    {
+      "workshop_id": "3284839091",
+      "name": "Better Mechanics : More Advisors"
+    },
+    {
+      "workshop_id": "3300291983",
+      "name": "Better Mechanics : MIO"
+    },
+    {
+      "workshop_id": "3305141798",
+      "name": "Better Mechanics : Extended Units"
+    },
+    {
+      "workshop_id": "3313579396",
+      "name": "Better Mechanics : Generic 3D Models"
+    },
+    {
+      "workshop_id": "3314272472",
+      "name": "Better Mechanics : Supply Production Health"
+    },
+    {
+      "workshop_id": "3319664808",
+      "name": "Better Mechanics : Devastation Overhaul"
+    },
+    {
+      "workshop_id": "3330969122",
+      "name": "Better Mechanics : Medals"
+    },
+    {
+      "workshop_id": "3413087807",
+      "name": "Better Mechanics : Namelists"
+    },
+    {
+      "workshop_id": "3446246309",
+      "name": "Better Mechanics : Extended Projects"
+    },
+    {
+      "workshop_id": "3447167008",
+      "name": "Better Mechanics : Extreme Heightmap+"
+    },
+    {
+      "workshop_id": "3652307927",
+      "name": "Better Mechanics : Artillery Reborn"
+    },
+    {
+      "workshop_id": "3659193471",
+      "name": "Better Mechanics : Logistical Capacity for Navies"
+    },
+    {
+      "workshop_id": "3698792578",
+      "name": "Better Mechanics : Unit Counters"
+    },
+    {
+      "workshop_id": "3699372876",
+      "name": "Better Mechanics : Civilian Factory Resources"
+    },
+    {
+      "workshop_id": "3718338389",
+      "name": "Better Mechanics : Terrain & Width"
+    },
+    {
+      "workshop_id": "3718330259",
+      "name": "Better Mechanics : Weather"
+    },
+    {
+      "workshop_id": "3572308827",
+      "name": "Better Mechanics : Kaiserreich Enhanced AI"
+    },
+    {
+      "workshop_id": "3567214731",
+      "name": "Better Mechanics : Kaiserredux Enhanced AI"
+    },
+    {
+      "workshop_id": "3707090307",
+      "name": "Better Mechanics : Ultimatums"
+    },
+    {
+      "workshop_id": "3731538127",
+      "name": "Better Mechanics : AI Research"
+    }
+  ]
+}

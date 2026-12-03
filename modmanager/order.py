@@ -22,16 +22,22 @@ def version_matches(supported, game):
     return True
 
 
-def name_index(mods):
-    """Map every way a dependency can name a mod (display name, workshop id, ugc_<id>) to its id."""
+def name_index(mods, prefer=()):
+    """Map every way a dependency can name a mod (display name, workshop id, ugc_<id>) to its id. When two mods answer to
+    the same name or metadata id (a Workshop copy and a GitHub copy of one mod), the one in `prefer` (the playset's own
+    mods) is the one a dependency means."""
     idx = {}
+
+    def put(key, mid):
+        if key not in idx or (mid in prefer and idx[key] not in prefer):
+            idx[key] = mid
     for m in mods.values():
-        idx.setdefault(m["name"], m["id"])
+        put(m["name"], m["id"])
         if m.get("remote_id"):
             idx[str(m["remote_id"])] = m["id"]
             idx[f"ugc_{m['remote_id']}"] = m["id"]
         if m.get("meta_id"):
-            idx.setdefault(m["meta_id"], m["id"])
+            put(m["meta_id"], m["id"])
     return idx
 
 
@@ -51,6 +57,16 @@ def _dedupe(selection):
     return [s for s in selection if not (s in seen or seen.add(s))]
 
 
+def same_id_message(name, this, other):
+    return (f"'{name}' is in this playset twice ({this} and {other}). Both have the same id, so one hides the other: "
+            "switch one off (or, to use the GitHub copy, swap it in the Library).")
+
+
+def _source(mods, mid):
+    m = mods.get(mid) or {}
+    return {"workshop": "the Steam copy", "local": "the local copy"}.get(m.get("source"), "another copy")
+
+
 def _name(mods, mid):
     return mods[mid]["name"] if mid in mods else mid
 
@@ -58,7 +74,7 @@ def _name(mods, mid):
 def missing_required(mods, selection):
     """Installed mods that the selection needs (transitively) but does not contain, dependency first.
     Iterative so a very deep dependency chain cannot exhaust the recursion limit."""
-    idx, chosen, seen, out = name_index(mods), set(selection), set(), []
+    idx, chosen, seen, out = name_index(mods, set(selection)), set(selection), set(), []
     for root in selection:
         stack = [(root, iter(mods.get(root, {}).get("dependencies", [])))]
         while stack:
@@ -77,8 +93,8 @@ def missing_required(mods, selection):
 
 
 def validate(mods, selection, game_version=""):
-    idx, chosen = name_index(mods), set(selection)
-    issues, names = [], {}
+    idx, chosen = name_index(mods, set(selection)), set(selection)
+    issues, names, same = [], {}, {}
     for mid in selection:
         m = mods.get(mid)
         if not m or not m["exists"]:
@@ -87,6 +103,8 @@ def validate(mods, selection, game_version=""):
                                  "(uninstalled or moved)."))
             continue
         names.setdefault(m["name"], []).append(mid)
+        if m.get("meta_id"):
+            same.setdefault(m["meta_id"], []).append(mid)
         if not version_matches(m["supported_version"], game_version):
             issues.append(_issue("warning", "version_mismatch", mid,
                                  f"{m['name']} was made for {m['supported_version']}, "
@@ -108,7 +126,16 @@ def validate(mods, selection, game_version=""):
                 issues.append(_issue("error", "incompatible", mid,
                                      f"{m['name']} is incompatible with {_name(mods, iid)} - disable one of them.",
                                      iid))
+    twice = set()
+    for ids in same.values():   # two copies of one mod (same metadata id), for example the Steam copy and the GitHub copy
+        if len(ids) > 1:
+            twice.update(ids)
+            for mid in ids:
+                other = next(i for i in ids if i != mid)
+                issues.append(_issue("warning", "same_id", mid, same_id_message(_name(mods, mid), _source(mods, mid), _source(mods, other)),
+                                     other, {"kind": "disable", "id": other}))
     for name, ids in names.items():
+        ids = [i for i in ids if i not in twice]
         if len(ids) > 1:
             for mid in ids:
                 issues.append(_issue("warning", "duplicate", mid, f"Another enabled mod is also called '{name}'.",
@@ -117,7 +144,7 @@ def validate(mods, selection, game_version=""):
 
 
 def _edges(mods, nodes):
-    idx, present, seen, edges = name_index(mods), set(nodes), set(), []
+    idx, present, seen, edges = name_index(mods, set(nodes)), set(nodes), set(), []
     for mid in nodes:
         for dep in mods[mid]["dependencies"]:
             did = resolve(idx, mods[mid], dep)

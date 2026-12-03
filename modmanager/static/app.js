@@ -62,17 +62,24 @@ function modUpdBox(p) {
   const key = 'modupd:' + G + ':' + up.map(x => x.id).join(',');
   if (!up.length || closedNotes.has(key)) return '';
   return `<div class="warnbox"><button class="sm" data-closenote="${esc(key)}" title="Hide this until the app is restarted" aria-label="Hide this notice" style="float:right">✕</button>
-    <b>${up.length} mod${up.length === 1 ? '' : 's'} in this playset ${up.length === 1 ? 'has' : 'have'} a newer version on Steam</b>: ${up.slice(0, 8).map(x => esc(x.name)).join(', ')}${up.length > 8 ? ` and ${up.length - 8} more` : ''}.
-    <span class="mut">Steam normally downloads updates itself; if it has not, the Library tab has a button to open each mod's page.</span></div>`;
+    <b>${up.length} mod${up.length === 1 ? '' : 's'} in this playset ${up.length === 1 ? 'has' : 'have'} a newer version on ${up.every(x => x.kind === 'github') ? 'GitHub' : up.some(x => x.kind === 'github') ? 'Steam or GitHub' : 'Steam'}</b>: ${up.slice(0, 8).map(x => esc(x.name)).join(', ')}${up.length > 8 ? ` and ${up.length - 8} more` : ''}.
+    <span class="mut">${up.some(x => x.kind !== 'github') ? "Steam normally downloads updates itself; if it has not, the Library tab has a button to open each mod's page. " : ''}${up.some(x => x.kind === 'github') ? 'Mods from GitHub are updated with the Update button in the Library tab.' : ''}</span></div>`;
 }
 function updPanel() {
   if (!U) return '';
-  const up = U.filter(x => x.status === 'update'), unk = U.filter(x => x.status === 'unknown').length;
-  return `<div class="pre"><h3>Mod updates <span class="b ${up.length ? 'warn' : 'ok'}">${up.length ? up.length + ' available' : 'all up to date'}</span></h3>` +
-    (up.map(x => `<div class="row static"><span class="nm" style="cursor:default">${esc(x.name)}</span><span class="b">updated ${esc(new Date(x.remote * 1000).toLocaleDateString())}</span>
+  const up = U.filter(x => x.status === 'update'), unk = U.filter(x => x.status === 'unknown' && x.kind !== 'github').length, errs = U.filter(x => x.error);
+  const hasSteam = U.some(x => x.kind !== 'github' && x.kind !== 'steam-error');
+  return `<div class="pre"><h3>Mod updates <span class="b ${up.length ? 'warn' : 'ok'}">${up.length ? up.length + ' available' : 'all up to date'}${U.some(x => x.status === 'skipped') ? ` · ${U.filter(x => x.status === 'skipped').length} skipped` : ''}</span></h3>` +
+    (up.map(x => x.kind === 'github'
+      ? ghUpdateRow(x)
+      : `<div class="row static"><span class="nm" style="cursor:default">${esc(x.name)}</span><span class="b">updated ${esc(new Date(x.remote * 1000).toLocaleDateString())}</span>
       <button class="sm" data-dl1="${esc(x.remote_id)}">Open in Steam</button></div>`).join('')) +
+    U.filter(x => x.kind === 'github' && x.status === 'skipped').map(x => `<div class="row static"><span class="nm" style="cursor:default">${esc(x.name)}</span><span class="b gh">GitHub · ${esc(x.branch)}</span>
+      <span class="b" title="${esc(x.message || '')}">skipped ${esc(String(x.remote).slice(0, 7))}${x.remote_date ? ' · ' + esc(ghDay(x.remote_date)) : ''}</span>
+      <button class="sm" data-ghunskip="${esc(x.id)}" title="Offer this version again">Stop skipping</button> <button class="sm" data-ghupd="${esc(x.id)}">Update anyway</button></div>`).join('') +
+    errs.map(x => `<p class="warn">${esc(x.name)}: ${esc(x.error)}</p>`).join('') +
     (unk ? `<p class="mut">${unk} mod(s) could not be compared (no Steam record yet, or the item is hidden).</p>` : '') +
-    '<p class="mut">Steam normally downloads updates itself; open the page only if it has not.</p></div>';
+    (hasSteam ? '<p class="mut">Steam normally downloads updates itself; open the page only if it has not.</p>' : '') + '</div>';
 }
 // ---- pictures and loading screens ----
 // A mod's own picture (thumbnail.png and the like) comes from /api/<game>/thumb/<id>; a mod without one, or a game that has
@@ -184,6 +191,8 @@ async function load(rescanMsg) {
       (sc ? `. Found steamcmd: ${sc.steamcmd}${sc.steam_user ? ` (account ${sc.steam_user})` : ''}; it is now set in Settings` : ''));
   }
   setLogo(G); showImportButton(); applyUI();
+  $('ghbtn').hidden = !S.game || S.game.kind !== 'paradox';
+  if (S.github && S.github.job && S.github.job.state === 'running' && !ghBusy) ghJob(S.github.job.label, null).then(j => ghFinish(j, r => r.changed === false ? 'Already the newest version.' : 'Done.')).catch(() => {});   // the page was reloaded while a download ran
   document.title = GNAME() + ' · Ronin Mod Manager';
   render(); analyse(); banner(); pollUpdate(); autoModUpdates();
   if (S.setup_needed && !setupShown) { setupShown = true; openPaths(true); }
@@ -245,20 +254,217 @@ function patch(fields) {
 }
 const WARN_CODES = {missing_module: 'Mod files missing', version_mismatch: 'Game version mismatch', metadata_error: 'Damaged mod metadata',
   missing_dependency: 'Missing dependency', disabled_dependency: 'Disabled dependency', incompatible: 'Incompatible mods',
-  duplicate: 'Duplicate mod names', cycle: 'Dependency cycle', wrong_order: 'Wrong load order'};
+  duplicate: 'Duplicate mod names', same_id: 'Same mod twice (same id)', cycle: 'Dependency cycle', wrong_order: 'Wrong load order'};
 const wkey = () => 'mm-warn-' + G;
 const hiddenCodes = () => { try { return JSON.parse(localStorage.getItem(wkey()) || '[]'); } catch { return []; } };
 const visIssues = () => { const h = hiddenCodes(); return A ? A.issues.filter(i => !h.includes(i.code)) : []; };
-const issuesOf = id => (A ? A.issues.filter(i => i.module === id) : []);
+const issuesOf = id => visIssues().filter(i => i.module === id);   // the warnings you have not hidden, like the Warnings tab
+// TIP-PURE-START
+const TIP_MAX = 8;
+function fixLabel(f, nameFn) {   // the same words as the fix button on the Warnings tab
+  if (!f) return '';
+  return f.kind === 'enable' ? 'Enable ' + nameFn(f.id) : f.kind === 'disable' ? 'Switch off ' + nameFn(f.id) : 'Auto-sort';
+}
+function issueTip(list, nameFn, o = {}) {   // the full text of some warnings: severity, what is wrong, which mod, the fix; at most TIP_MAX, then "and N more"
+  const L = Array.isArray(list) ? list : [];
+  if (!L.length) return '';
+  const part = L.slice(0, TIP_MAX).map(i => {
+    const lines = [(i.severity === 'error' ? 'Error: ' : 'Warning: ') + String(i.message == null ? '' : i.message).slice(0, 600)];
+    if (i.module) lines.push('Mod: ' + nameFn(i.module));
+    const f = fixLabel(i.fix, nameFn);
+    if (f) lines.push('Suggested fix: ' + f);
+    return lines.join('\n');
+  });
+  const more = L.length - part.length;
+  return (o.head ? o.head + '\n\n' : '') + part.join('\n\n') + (more > 0 ? '\n\n...and ' + more + ' more. Open the Warnings tab to see all of them.' : '');
+}
+// TIP-PURE-END
+// ---- tooltips for warning indicators: a title attribute is not shown on keyboard focus, so these are a small popup ----
+const tipAttr = t => `data-tip="${esc(t)}"`;
+const tipFocus = t => `${tipAttr(t)} tabindex="0" role="note" aria-label="${esc(t.replace(/\n+/g, '. '))}"`;   // for things that are not buttons
+const tipEl = document.createElement('div');
+tipEl.id = 'tip'; tipEl.setAttribute('role', 'tooltip'); tipEl.hidden = true; document.body.appendChild(tipEl);
+let tipFor = null, tipTimer = 0;
+function tipHide() { clearTimeout(tipTimer); tipFor = null; tipEl.hidden = true; }
+function tipShow(el) {
+  const t = el.getAttribute('data-tip'); if (!t || !el.isConnected) return;
+  tipFor = el; tipEl.textContent = t; tipEl.style.left = '0px'; tipEl.style.top = '0px'; tipEl.hidden = false;
+  const r = el.getBoundingClientRect(), w = tipEl.offsetWidth, h = tipEl.offsetHeight;
+  let y = r.bottom + 6; if (y + h > innerHeight - 8 && r.top - h - 6 >= 8) y = r.top - h - 6;
+  y = Math.max(8, Math.min(y, innerHeight - h - 8));   // a long list on a short window: as high as it needs, never off the bottom
+  tipEl.style.left = Math.max(8, Math.min(r.left, innerWidth - w - 8)) + 'px'; tipEl.style.top = y + 'px';
+}
+document.addEventListener('mouseover', e => {
+  const el = e.target.closest ? e.target.closest('[data-tip]') : null;
+  if (el === tipFor && el) return;
+  clearTimeout(tipTimer); if (!el) { tipHide(); return; }
+  tipFor = null; tipEl.hidden = true; tipTimer = setTimeout(() => tipShow(el), 250);
+});
+document.addEventListener('mouseout', e => { if (!e.relatedTarget) tipHide(); });
+document.addEventListener('focusin', e => { const el = e.target.closest ? e.target.closest('[data-tip]') : null; if (el) { clearTimeout(tipTimer); tipShow(el); } else tipHide(); });
+document.addEventListener('focusout', tipHide);
+document.addEventListener('keydown', e => { if (e.key === 'Escape') tipHide(); });
+['pointerdown', 'dragstart', 'wheel'].forEach(t => document.addEventListener(t, tipHide, true));
+window.addEventListener('scroll', tipHide, true);
+function warnBadge(id, w) {   // the badge on a mod row: hover or focus shows the warnings of that mod
+  const t = issueTip(issuesOf(id), nameOf);
+  return `<span class="b ${w}"${t ? ' ' + tipFocus(t) : ''}>${w === 'err' ? 'error' : 'warning'}</span>`;
+}
 function worst(id) {
   const is = issuesOf(id);
   return is.some(i => i.severity === 'error') ? 'err' : is.length ? 'warn' : '';
 }
-function badges(m, before = '') {   // `before` (a warning or error) sits just left of the Workshop/Local tag so that tag always ends the row
-  return (m.change === 'new' ? '<span class="b new">NEW</span>' : m.change === 'updated' ? '<span class="b new">UPDATED</span>' : '') +
-    (m.multiplayer_synchronized === false ? '<span class="b warn" title="Not multiplayer synchronized">MP-unsafe</span>' : '') +
-    (m.exists ? '' : '<span class="b err">missing</span>') + before + `<span class="b">${esc(m.source)}</span>`;
+// "Outdated" means made for another major.minor game version ('1.13.*' on a 1.15.2 game). Looser than
+// order.version_matches on purpose: a patch behind ('1.15.1' on 1.15.2) is not outdated, and '1.15*' (no dot) counts as
+// '1.15.*'. '*' matches the rest; an empty side (mod states no version, or the game version was not read) matches.
+function versionMatches(sup, game) {
+  if (!sup || !game) return true;
+  const s = String(sup).trim().replace(/^v/, '').split('.').slice(0, 2), g = String(game).trim().replace(/^v/, '').split('.');
+  for (let i = 0; i < s.length; i++) {
+    if (s[i] === '*') return true;
+    if (s[i].endsWith('*')) return (g[i] || '').startsWith(s[i].slice(0, -1));
+    if (i >= g.length || g[i] !== s[i]) return false;
+  }
+  return true;
 }
+const isOutdated = m => !!(m && m.supported_version && S && S.game_version && !versionMatches(m.supported_version, S.game_version));
+function outdatedBadge(m) {   // "outdated · 1.13.*": the mod names an older (or other) game version than the one installed
+  return isOutdated(m) ? `<span class="b old" title="${esc(`Made for game version ${m.supported_version}; the game is ${S.game_version}`)}">outdated · ${esc(m.supported_version)}</span>` : '';
+}
+function badges(m, before = '') {   // `before` (a warning or error) sits just left of the Workshop/Local tag so that tag always ends the row
+  return outdatedBadge(m) + (m.change === 'new' ? '<span class="b new">NEW</span>' : m.change === 'updated' ? '<span class="b new">UPDATED</span>' : '') +
+    (m.multiplayer_synchronized === false ? '<span class="b warn" title="Not multiplayer synchronized">MP-unsafe</span>' : '') +
+    (m.exists ? '' : '<span class="b err" title="This mod\'s folder was not found on disk">missing</span>') + before + ghBadge(m) + `<span class="b">${esc(m.source)}</span>`;
+}
+// ---- mods that come from GitHub (docs/27) ----
+const ghOf = id => (S && S.github && S.github.mods && S.github.mods[id]) || null;
+const ghDay = d => { const x = new Date(d || ''); return isNaN(x) ? '' : x.toLocaleDateString([], {dateStyle: 'medium'}); };
+function ghBadge(m) {   // branch, short commit id and date of the installed copy
+  const g = ghOf(m.id); if (!g) return '';
+  const day = ghDay(g.date);
+  return `<span class="b gh" title="${esc(`${g.repo} · branch ${g.branch} · commit ${g.commit}${day ? ' · ' + day : ''}${g.newer ? ' · a newer commit is on GitHub' : ''}`)}">GitHub · ${esc(g.branch)} · ${esc(g.commit.slice(0, 7))}${day ? ' · ' + esc(day) : ''}${g.newer ? ' · update' : ''}</span>`;
+}
+// A newer version of a GitHub mod: what it is, and three choices. Nothing is installed until Update now is pressed.
+function ghUpdateRow(x) {
+  const rel = x.release;
+  return `<div class="row static" style="flex-wrap:wrap"><span class="nm" style="cursor:default">${esc(x.name)}</span><span class="b gh">GitHub · ${esc(x.branch)}</span>
+    <span class="b">${esc(String(x.local).slice(0, 7))} → ${esc(String(x.remote).slice(0, 7))}${x.remote_date ? ' · ' + esc(ghDay(x.remote_date)) : ''}</span>${rel ? `<span class="b new" title="${esc(rel.name || '')}">${rel.kind === 'tag' ? 'tag' : 'release'} ${esc(rel.tag)}</span>` : ''}
+    <button class="sm pri" data-ghupd="${esc(x.id)}">Update now</button><button class="sm" data-ghskip="${esc(x.id)}" data-ghcommit="${esc(x.remote)}" title="Do not offer this version again; a newer one will be offered">Skip this version</button><button class="sm" data-ghopen="${esc(x.open_url)}" title="${rel ? 'The release page' : 'The commit page'} on GitHub, in your browser">Open on GitHub</button>
+    ${x.message ? `<div class="mut" style="flex-basis:100%;padding-left:2px">Newest change: “${esc(x.message)}”</div>` : ''}</div>`;
+}
+// A Steam copy in this playset that has a GitHub copy in the library: offer to swap (never done by itself)
+function ghSwapBox(p) {
+  const sw = ((S.github && S.github.swaps) || []).filter(s => p && p.mods.includes(s.from) && !p.mods.includes(s.to));
+  const key = 'ghswap:' + G + ':' + (p ? p.id : '') + ':' + sw.map(s => s.from).join(',');
+  if (!sw.length || closedNotes.has(key)) return '';
+  return `<div class="warnbox"><button class="sm" data-closenote="${esc(key)}" title="Hide this until the app is restarted" aria-label="Hide this notice" style="float:right">✕</button>` +
+    sw.map(s => { const g = ghOf(s.to); return `<div><b>${esc(s.to_name)}</b>: this playset uses ${s.from_source === 'workshop' ? 'the Steam copy' : 'another copy'}, and a GitHub copy${g ? ` (${esc(g.branch)}, ${esc(g.commit.slice(0, 7))})` : ''} is in your library.
+      <button class="sm" data-ghswap="${esc(s.to)}" data-ghfrom="${esc(s.from)}" title="Takes the Steam copy's place in this playset, at the same position. The Steam subscription and its folder are left alone.">Use the GitHub copy in this playset</button></div>`; }).join('') + '</div>';
+}
+function ghDrawer(m, p) {
+  const g = ghOf(m.id), swaps = (S.github && S.github.swaps) || [];
+  let h = '';
+  if (g) {
+    const day = ghDay(g.date), lat = g.latest && g.latest.commit ? g.latest : null;
+    h += `<h3>From GitHub</h3><p><a href="${esc(g.url)}" target="_blank" rel="noopener noreferrer">${esc(g.repo)}</a> · branch <b>${esc(g.branch)}</b> · ${g.method === 'git' ? 'git' : 'downloaded as an archive'}</p>
+      <p class="mut">Installed commit <code>${esc(g.commit.slice(0, 7))}</code>${day ? ' from ' + esc(day) : ''}${g.message ? `: “${esc(g.message)}”` : ''}</p>
+      ${g.newer && lat ? `<p class="warn">Newer on GitHub: <code>${esc(lat.commit.slice(0, 7))}</code>${lat.date ? ' from ' + esc(ghDay(lat.date)) : ''}${lat.message ? `: “${esc(lat.message)}”` : ''}${g.release ? ` (${g.release.kind === 'tag' ? 'tag' : 'release'} ${esc(g.release.tag)})` : ''}</p>
+        <p><button class="sm pri" data-ghupd="${esc(m.id)}">Update now</button> <button class="sm" data-ghskip="${esc(m.id)}" data-ghcommit="${esc(lat.commit)}">Skip this version</button> <button class="sm" data-ghopen="${esc(g.open_url)}">Open on GitHub</button></p>` : ''}
+      ${g.skipped ? `<p class="mut">Skipped version: <code>${esc(g.skipped.commit.slice(0, 7))}</code>${g.skipped.date ? ' from ' + esc(ghDay(g.skipped.date)) : ''}${g.skipped.message ? `: “${esc(g.skipped.message)}”` : ''} <button class="sm" data-ghunskip="${esc(m.id)}">Stop skipping</button> <button class="sm" data-ghopen="${esc(g.open_url)}">Open on GitHub</button></p>` : ''}
+      <p><button class="sm" data-ghupd="${esc(m.id)}">Update from GitHub</button> ${g.can_undo ? `<button class="sm" data-ghundo="${esc(m.id)}" title="Goes back to the version before the last update; pressing it again goes forward again">Undo the last update (${esc(g.previous.commit.slice(0, 7))})</button> ` : ''}<button class="sm" data-ghforget="${esc(m.id)}" title="The files stay; this app stops comparing them with GitHub">Stop following GitHub</button></p>`;
+    h += swaps.filter(s => s.to === m.id && p.mods.includes(s.from)).map(s =>
+      `<p><button class="sm" data-ghswap="${esc(m.id)}" data-ghfrom="${esc(s.from)}">Use this instead of ${esc(s.from_source === 'workshop' ? 'the Steam copy' : 'the other copy')} in this playset</button></p>`).join('');
+  }
+  h += swaps.filter(s => s.from === m.id).map(s => {
+    const x = ghOf(s.to);
+    return `<h3>A GitHub copy exists</h3><p class="mut">${esc(s.to_name)}${x ? ` (${esc(x.branch)}, ${esc(x.commit.slice(0, 7))})` : ''} has the same id as this mod.</p>` +
+      (p.mods.includes(m.id) && !p.mods.includes(s.to) ? `<p><button class="sm" data-ghswap="${esc(s.to)}" data-ghfrom="${esc(m.id)}">Use the GitHub copy in this playset</button></p>` : '');
+  }).join('');
+  return h;
+}
+// A GitHub job (add, update, undo) runs on the server; this window shows how far it is and can cancel it.
+// `start` makes the request that starts it (null: only follow one that is already running).
+let ghBusy = false;
+async function ghJob(title, start) {
+  if (start) await start();
+  const d = $('dlg'); d.className = 'mid'; ghBusy = true;
+  d.innerHTML = `<h2 style="margin-top:0">${esc(title)}</h2><p id="gh-stage" class="mut">Starting…</p><div class="pbar det" id="gh-bar"><i style="width:3%"></i></div><div class="mut" id="gh-num"></div>
+    <p class="mut">This can take a while for a big mod. Closing this window does not stop it; Cancel does.</p>
+    <div class="dlg-btns"><span></span><span><button id="gh-cancel">Cancel</button></span></div>`;
+  d.showModal();
+  $('gh-cancel').onclick = () => { $('gh-cancel').disabled = true; api('github/cancel', {}).catch(() => {}); };
+  try {
+    for (;;) {
+      await new Promise(r => setTimeout(r, 700));
+      const j = (await api('github/job')).job;
+      if (!j) return null;
+      if (j.state !== 'running') return j;
+      const st = $('gh-stage'); if (!st) continue;
+      st.textContent = j.stage || ''; $('gh-bar').firstElementChild.style.width = Math.max(3, j.percent) + '%'; $('gh-num').textContent = `${j.percent} %  ·  ${mmss(j.elapsed)}`;
+    }
+  } finally { ghBusy = false; if (d.open) d.close(); }
+}
+async function ghFinish(j, ok) {
+  if (!j) return;
+  await load();
+  if (j.state === 'done') toast(ok(j.result || {}));
+  else if (j.state === 'cancelled') toast('Cancelled. Nothing was changed.');
+  else toast(j.error || 'That did not work.', true);
+}
+async function ghUpdateMod(id, discard) {
+  const name = nameOf(id);
+  let j;
+  try { j = await ghJob(`Updating ${name}`, () => api('github/update', {id, discard_changes: !!discard})); }
+  catch (e) {
+    if (e.status === 409 && e.body && e.body.needs_discard) {
+      if (confirm(`${e.message}\n\nFiles: ${(e.body.dirty || []).slice(0, 8).join(', ')}\n\nUpdate anyway and lose those changes?`)) return ghUpdateMod(id, true);
+      return;
+    }
+    throw e;
+  }
+  if (U && j && j.state === 'done') U = U.map(x => x.id === id ? {...x, status: 'current'} : x);
+  await ghFinish(j, r => r.changed ? `Updated ${name} to ${String(r.commit).slice(0, 7)}. Its details panel has an Undo button.` : `${name} is already the newest version.`);
+}
+async function ghUndoMod(id) {
+  const name = nameOf(id);
+  await ghFinish(await ghJob(`Going back: ${name}`, () => api('github/undo', {id})), r => `${name} is back at ${String(r.commit).slice(0, 7)}.`);
+}
+function openGithubAdd() {
+  const d = $('dlg'); d.className = 'mid'; let info = null;
+  d.innerHTML = `<h2 style="margin-top:0">Add a mod from GitHub</h2>
+    <p class="mut">Paste the address of a public repository. It is downloaded into ${esc(GNAME())}'s mod folder as a local mod, and <b>Check mod updates</b> then tells you when the author has pushed a newer version. Nothing is downloaded until you press <b>Download</b>.</p>
+    <label>Repository</label><input type="text" id="gh-repo" placeholder="https://github.com/owner/repo" maxlength="300" autocomplete="off" spellcheck="false">
+    <label>Branch (empty: the repository's main branch)</label><input type="text" id="gh-branch" maxlength="100" autocomplete="off" spellcheck="false">
+    <div id="gh-info" style="margin-top:12px"></div>
+    <div class="dlg-btns"><span></span><span><button id="gh-x">Cancel</button> <button id="gh-look">Look up</button> <button id="gh-go" class="pri" disabled>Download</button></span></div>`;
+  d.showModal();
+  const reset = () => { info = null; $('gh-go').disabled = true; $('gh-info').innerHTML = ''; };
+  $('gh-repo').oninput = reset; $('gh-branch').oninput = reset;
+  $('gh-x').onclick = () => d.close();
+  $('gh-look').onclick = guard(async () => {
+    $('gh-look').disabled = true; $('gh-info').innerHTML = '<span class="mut">Asking GitHub…</span>';
+    try { info = await api('github/lookup', {repo: $('gh-repo').value, branch: $('gh-branch').value}); }
+    catch (e) { reset(); $('gh-info').innerHTML = `<div class="warnbox">${esc(e.message)}</div>`; return; }
+    finally { $('gh-look').disabled = false; }
+    const c = info.commit, sz = info.size_mb ? `about ${info.size_mb} MB on GitHub (with its history)` : 'small';
+    $('gh-info').innerHTML = `<div class="pre"><div><b>${esc(info.owner)}/${esc(info.repo)}</b> · branch <b>${esc(info.branch)}</b></div>${info.description ? `<div class="mut">${esc(info.description)}</div>` : ''}
+      <div>Newest commit <code>${esc(c.sha.slice(0, 7))}</code>${c.date ? ' from ' + esc(ghDay(c.date)) : ''}${c.message ? `: “${esc(c.message)}”` : ''}</div>
+      <div class="mut">Size: ${esc(sz)}. License: ${esc(info.license || 'none stated')}. ${info.method === 'git' ? 'Downloaded with git: only the newest files, and updates are small.' : 'Git was not found on this PC, so it is downloaded as one archive.'}</div>
+      ${info.notes.map(n => `<div class="warn" style="margin-top:6px">${esc(n)}</div>`).join('')}
+      ${info.tracked.length ? `<div class="warn" style="margin-top:6px">Already added as '${esc(info.tracked[0])}'.</div>` : ''}
+      <div><label>Folder name in the mod folder</label><input type="text" id="gh-folder" maxlength="80" value="${esc(info.folder)}"></div></div>`;
+    $('gh-go').disabled = info.tracked.length > 0;
+  });
+  $('gh-go').onclick = guard(async () => {
+    if (!info) return;
+    const i = info, folder = $('gh-folder').value.trim();
+    d.close();
+    await ghFinish(await ghJob(`Adding ${i.owner}/${i.repo}`, () => api('github/add', {repo: i.url, branch: i.branch, folder})),
+      r => `Added ${r.name}. It is in the Library; add it to a playset, or swap it in for the Steam copy.`);
+  });
+}
+$('ghbtn').onclick = () => openGithubAdd();
+
 
 // A redraw between mouse-down and mouse-up replaces the element under the pointer and the click is lost (the late
 // analysis result and the window-focus rescan both redraw). So a redraw asked for while a button is held waits for the
@@ -275,7 +481,8 @@ function render() {
   redrawLater = false;
   if (!S || !cur()) return;
   const p = cur(), errs = visIssues().filter(i => i.severity === 'error').length; if (!p) return;
-  $('pslist').innerHTML = S.playsets.slice().sort((a, b) => !!b.favorite - !!a.favorite).map(x => `<div class="ps ${x.id === S.active ? 'on' : ''}" data-ps="${esc(x.id)}"><button class="star ${x.favorite ? 'on' : ''}" data-favps="${esc(x.id)}" title="${x.favorite ? 'Remove from favourites' : 'Favourite: keep this playset at the top'}" aria-label="Favourite">${x.favorite ? '★' : '☆'}</button><span class="grow">${esc(x.name)}</span><span class="mut">${x.mods.length - x.disabled.length}</span></div>`).join('');
+  tipHide();   // the elements under a tooltip are drawn again
+  renderPlaysets();
   $('psfixed').innerHTML = `<div class="ps fixed ${S.no_mods.id === S.active ? 'on' : ''}" data-ps="${esc(S.no_mods.id)}" title="Starts the game with no mods: use it to check whether a problem comes from a mod or from the game"><span>No mods</span><span class="mut">${S.no_mods.mods.length || ''}</span></div>`;
   document.body.classList.toggle('nomods', !!p.virtual);
   $('title').textContent = p.name;
@@ -283,13 +490,16 @@ function render() {
   $('undo').disabled = !!p.virtual || !p.can_undo; $('redo').disabled = !!p.virtual || !p.can_redo;
   $('undo').title = p.can_undo ? `Undo the last change to this playset (Ctrl+Z, ${p.can_undo} step${p.can_undo === 1 ? '' : 's'} back)` : 'Nothing to undo';
   const nIss = visIssues().length, nCon = A && !A.pending ? A.conflicts.filter(x => x.severity !== 'info' && !x.vanilla).length : 0;
-  $('tabs').innerHTML = [['order', 'Load order'], ['library', `Library (${S.mods.length})`], ['problems', `Warnings${nIss ? ` (${nIss})` : ''}`], ['conflicts', `Conflicts${A && A.pending ? ' …' : nCon ? ` (${nCon})` : ''}`], ['files', 'Files'], ['compare', 'Compare'], ['presets', 'Presets'], ['crash', 'Crash help (beta)'], ['rnw', 'Random New World (beta)']].filter(([k]) => (k !== 'conflicts' || S.game.has_conflicts) && (k !== 'rnw' || S.game.id === 'eu5'))
-    .map(([k, l]) => `<button data-tab="${k}" class="${tab === k ? 'on' : ''}">${l}</button>`).join('');
+  $('tabs').innerHTML = [['order', 'Load order', ''], ['library', 'Library', ` (${S.mods.length})`], ['problems', 'Warnings', nIss ? ` (${nIss})` : ''], ['conflicts', 'Conflicts', A && A.pending ? ' …' : nCon ? ` (${nCon})` : ''], ['files', 'Files', ''], ['compare', 'Compare', ''], ['presets', 'Presets', ''], ['crash', 'Crash help (beta)', ''], ['rnw', 'Random New World (beta)', '']].filter(([k]) => tabAvailable(k))
+    .map(([k, l, c]) => TAB_ICONS[k]   // Crash help and Random New World (beta) have no icon
+      ? `<button data-tab="${k}" class="${tab === k ? 'on' : ''}" ${k === 'problems' && nIss ? tipAttr(issueTip(visIssues(), nameOf, {head: `Warnings (${nIss})`})) : `title="${l}${c}"`}>${ico(k, 'tic')}<span class="tl">${l}</span><span class="tc">${c}</span></button>`
+      : `<button data-tab="${k}" class="${tab === k ? 'on' : ''}">${l}</button>`).join('');
   const active = p.mods.length - p.disabled.length;
   $('status').innerHTML = `${esc(GNAME())}${S.game_version ? ` ${esc(S.game_version)}` : ''} · ${active} mod${active === 1 ? '' : 's'} active` +
-    (errs ? ` · <span class="err">${errs} error${errs === 1 ? '' : 's'}</span>` : A && nIss ? ` · <span class="warn">${nIss} warning${nIss === 1 ? '' : 's'}</span>` : '') + syncNote();
+    (errs ? ` · <span class="err" ${tipFocus(issueTip(visIssues().filter(i => i.severity === 'error'), nameOf))}>${errs} error${errs === 1 ? '' : 's'}</span>` : A && nIss ? ` · <span class="warn" ${tipFocus(issueTip(visIssues(), nameOf))}>${nIss} warning${nIss === 1 ? '' : 's'}</span>` : '') + syncNote();
   ({order: viewOrder, library: viewLibrary, problems: viewProblems, conflicts: viewConflicts, compare: viewCompare, presets: viewPresets, files: viewFiles, crash: viewCrash, rnw: viewRnw})[tab](p);
   drawer();
+  navSync();
 }
 
 function viewOrder(p) {
@@ -303,13 +513,13 @@ function viewOrder(p) {
   const live = p.mods.filter(id => !p.disabled.includes(id)).map(M).filter(Boolean);
   const hero = live.length ? `<div class="hero"><div class="hero-t"><b>${live.length} active mod${live.length === 1 ? '' : 's'}</b><span class="mut">${esc(GNAME())}${S.game_version ? ' ' + esc(S.game_version) : ''}</span></div>
     <div class="hero-strip">${live.slice(0, 16).map((m, i) => thumb(m, 'md', i, false)).join('')}${live.length > 16 ? `<span class="more">+${live.length - 16}</span>` : ''}</div></div>` : '';
-  $('view').innerHTML = hero + modUpdBox(p) + bar + p.mods.map((id, i) => {
+  $('view').innerHTML = hero + modUpdBox(p) + ghSwapBox(p) + bar + p.mods.map((id, i) => {
     const m = M(id), off = p.disabled.includes(id), w = worst(id);
     return `<div class="row ${off ? 'off' : ''} ${id === sel ? 'sel' : ''}" data-i="${i}">
       <span class="h" draggable="true">⠿</span><span class="n">${i + 1}</span>
       <label class="tick"><input type="checkbox" data-tog="${esc(id)}" ${off ? '' : 'checked'}></label>${m ? thumb(m, 'sm') : ''}
       <span class="nm" data-sel="${esc(id)}">${esc(m ? m.name : id + ' (not installed)')}</span>${(p.mod_notes || {})[id] ? `<span class="mnote" title="Your note: ${esc(p.mod_notes[id])}" aria-label="Has a note">✎</span>` : ''}
-      ${m ? badges(m, w && !off ? `<span class="b ${w}">${w === 'err' ? 'error' : 'warning'}</span>` : '') : (w && !off ? `<span class="b ${w}">${w === 'err' ? 'error' : 'warning'}</span>` : '')}
+      ${m ? badges(m, w && !off ? warnBadge(id, w) : '') : (w && !off ? warnBadge(id, w) : '')}
       <button class="sm" data-mv="${i},-1">↑</button><button class="sm" data-mv="${i},1">↓</button><button class="sm" data-rm="${esc(id)}">✕</button></div>`;
   }).join('') || '<div class="empty">This playset is empty.<br>Add mods from the Library tab.</div>';
 }
@@ -371,7 +581,7 @@ function viewLibrary(p) {
   $('view').innerHTML = `<div class="bar"><input type="search" id="q" placeholder="Search name or tag…" value="${esc(q)}">
     <select id="lib-sort" title="Sort the library" aria-label="Sort">${Object.entries(SORTS).map(([k, n]) => `<option value="${k}" ${k === libSort ? 'selected' : ''}>Sort: ${n}</option>`).join('')}</select>
     <select id="lib-tag" title="Show only mods with this tag" aria-label="Tag"><option value="">All tags</option>${tagOpts}</select>
-    <button id="libview" title="Switch between pictures and a plain list">${libView === 'cards' ? '☰ List' : '▦ Pictures'}</button><button id="favonly" class="${favOnly ? 'on' : ''}" title="Show only your favourite mods">★ Favourites only</button><button id="addall">Add all shown</button><button id="modupd" title="Ask Steam which Workshop mods have a newer version">Check mod updates</button></div>${updPanel()}${unreadBox()}${rem}` +
+    <button id="libview" title="Switch between pictures and a plain list">${libView === 'cards' ? '☰ List' : '▦ Pictures'}</button><button id="favonly" class="${favOnly ? 'on' : ''}" title="Show only your favourite mods">★ Favourites only</button><button id="addall">Add all shown</button><button id="modupd" title="Ask Steam which Workshop mods, and GitHub which mods added from GitHub, have a newer version">Check mod updates</button></div>${updPanel()}${ghSwapBox(p)}${unreadBox()}${rem}` +
     (rows || `<div class="empty">No mods found.<br>${S.user_dir ? 'Drop a mod archive (.zip, .tar.gz) here to install one, or check the folders in Settings.' : esc(GNAME()) + ' user folder not found. Set it in Settings → Game folders.'}</div>`);
   $('lib-sort').onchange = () => { libSort = $('lib-sort').value; try { localStorage.setItem('libSort', libSort); } catch (e) { /* only a convenience */ } viewLibrary(cur()); };
   $('libview').onclick = () => { libView = libView === 'cards' ? 'list' : 'cards'; try { localStorage.setItem('libView', libView); } catch (e) { /* only a convenience */ } viewLibrary(cur()); };
@@ -389,6 +599,7 @@ function viewLibrary(p) {
 function fixBtn(i) {
   if (!i.fix) return '';
   return i.fix.kind === 'enable' ? `<button class="sm" data-fix="enable" data-id="${esc(i.fix.id)}">Enable ${esc(nameOf(i.fix.id))}</button>`
+    : i.fix.kind === 'disable' ? `<button class="sm" data-fix="disable" data-id="${esc(i.fix.id)}">Switch off ${esc(nameOf(i.fix.id))}</button>`
     : `<button class="sm" data-fix="autosort">Auto-sort</button>`;
 }
 function viewProblems() {
@@ -1198,9 +1409,10 @@ function drawer() {
   d.innerHTML = `<button class="sm" data-close="1" style="float:right">✕</button><div class="d-img">${thumb(m, 'xl')}</div><h2>${esc(m.name)}</h2>
     <p class="mut">${esc(m.version ? 'v' + m.version : '')} ${badges(m)}</p>
     ${m.description ? `<p>${esc(m.description)}</p>` : ''}
-    ${m.supported_version ? `<h3>Made for game version</h3><p>${esc(m.supported_version)}</p>` : ''}
+    ${m.supported_version ? `<h3>Made for game version</h3><p>${esc(m.supported_version)}${isOutdated(m) ? ` <span class="b old">outdated: the game is ${esc(S.game_version)}</span>` : ''}</p>` : ''}
     ${m.tags.length ? `<h3>Tags</h3><p>${m.tags.map(t => `<span class="b">${esc(t)}</span>`).join(' ')}</p>` : ''}
     ${m.remote_id ? `<p><button class="sm" data-dl1="${esc(m.remote_id)}" title="Opens this mod's Steam Workshop page in Steam">Open in Workshop</button></p>` : ''}
+    ${ghDrawer(m, p)}
     ${idx >= 0 && !p.virtual ? `<h3>Your note in this playset</h3><textarea id="d-note" data-mod="${esc(m.id)}" maxlength="300" rows="2" placeholder="Why it is here, or why it is switched off (only you see this; it goes with Export)">${esc((p.mod_notes || {})[m.id] || '')}</textarea>` : ''}
     <h3>Dependencies</h3>${deps}
     ${idx >= 0 && note ? `<h3>Why is it here?</h3><p>${esc(note.reason)}</p>` : ''}
@@ -1229,7 +1441,7 @@ document.addEventListener('click', guard(async e => {
     activateQ = activateQ.then(() => api(`playsets/${id}/activate`, {}), () => api(`playsets/${id}/activate`, {}));
     await activateQ; return analyse();
   }
-  if (ds.tab) { tab = ds.tab; render(); if (tab === 'compare') { C = null; render(); await loadCompare(); } if (tab === 'files') await loadFiles(); if (tab === 'rnw') await rnwEnter(); }
+  if (ds.tab) { tab = ds.tab; render(); await enterTab(); }
   if (ds.f) { flt = ds.f; render(); }
   const pick = t.closest('[data-sel]');   // a picture's tile holds an image inside it
   if (pick) { const id = pick.dataset.sel; sel = sel === id ? null : id; render(); }
@@ -1356,6 +1568,31 @@ document.addEventListener('click', guard(async e => {
   if (ds.dl === 'steam-stop') { steamQ = null; const el = $('dlstat'); if (el) el.innerHTML = ''; }
   if (ds.dl === 'steamcmd') { steamQ = null; pollDownload((await api('downloads', {ids: lastMissing.map(m => m.workshop_id), method: 'steamcmd'})).job.id); }
   if (ds.fix === 'enable') { Object.assign(p, await api(`playsets/${p.id}/enable`, {id: ds.id})); render(); analyse(); }
+  if (ds.fix === 'disable') await patch(q => ({disabled: [...new Set([...q.disabled, ds.id])]}));
+  if (ds.ghupd) return ghUpdateMod(ds.ghupd);
+  if (ds.ghopen) {   // only a github.com page of a repository: the address was built by the app from the checked owner and repository names
+    if (/^https:\/\/github\.com\/[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+(\/[A-Za-z0-9._%+\/-]*)?$/.test(ds.ghopen)) window.open(ds.ghopen, '_blank', 'noopener,noreferrer');
+    return;
+  }
+  if (ds.ghskip) {
+    await api('github/skip', {id: ds.ghskip, commit: ds.ghcommit});
+    if (U) U = U.map(x => x.id === ds.ghskip ? {...x, status: 'skipped'} : x);
+    await load(); return toast(`Skipped ${String(ds.ghcommit).slice(0, 7)} of ${nameOf(ds.ghskip)}. A newer version will be offered when there is one; "Stop skipping" is in its details.`);
+  }
+  if (ds.ghunskip) {
+    await api('github/unskip', {id: ds.ghunskip});
+    if (U) U = U.map(x => x.id === ds.ghunskip && x.status === 'skipped' ? {...x, status: 'update'} : x);
+    await load(); return toast('This version is offered again.');
+  }
+  if (ds.ghundo) return ghUndoMod(ds.ghundo);
+  if (ds.ghforget && confirm(`Stop following GitHub for "${nameOf(ds.ghforget)}"? Its files stay where they are; it becomes an ordinary local mod.`)) {
+    await api('github/forget', {id: ds.ghforget}); await load(); return toast('No longer followed on GitHub.');
+  }
+  if (ds.ghswap) {
+    const to = ds.ghswap, from = ds.ghfrom;
+    Object.assign(p, await api(`playsets/${p.id}/swap-mod`, {from, to})); sel = to; render(); analyse();
+    return toast(`The GitHub copy of ${nameOf(to)} now takes the place of ${(M(from) || {}).source === 'workshop' ? 'the Steam copy' : 'the other copy'} in "${p.name}", at the same position. Nothing was removed from Steam; Undo puts it back.`);
+  }
   if (ds.fix === 'autosort') { Object.assign(p, await api(`playsets/${p.id}/autosort`, {})); render(); analyse(); }
   if (ds.uninstall && confirm(`Uninstall "${nameOf(ds.uninstall)}"? Its files are moved to the backups folder, not deleted.`)) {
     const r = await api(`mods/${encodeURIComponent(ds.uninstall)}/uninstall`, {});
@@ -1514,16 +1751,20 @@ $('updbtn').onclick = guard(async () => {
 // Used by the New playset window and Playset settings. `p` is the playset (or null for a new one).
 function savesChoice(p) {
   const sd = esc(S.game.saves_dir || 'save games');
-  const mode = !p ? 'own' : !p.separate_saves ? 'shared' : p.saves_folder ? 'folder' : 'own';
+  const keep = !!S.game.saves_prompt;   // this game always keeps a save folder for every playset; Play only switches the link
+  const mode = !p ? 'own' : !p.separate_saves && !keep ? 'shared' : p.saves_folder ? 'folder' : 'own';
   const opt = (v, title, hint) => `<label class="srow"><span class="rt"><b>${title}</b><span class="hint">${hint}</span></span><input type="radio" name="sv-mode" value="${v}" ${mode === v ? 'checked' : ''}></label>`;
   return `<div class="card" id="sv-card"><h3>Saves</h3>
     ${opt('own', p ? 'Its own saves' : 'Start with no saves', 'A save folder of its own, kept by this app (empty at first). The game shows only the saves made with this playset.')}
     ${opt('folder', 'Its own saves, in a folder I choose', 'The same, but the saves are kept in a folder you pick, for example on another drive. A folder that already holds saves brings them with it.')}
     <div id="sv-pick" class="acts" style="margin:4px 0 8px;${mode === 'folder' ? '' : 'display:none'}"><input id="sv-path" style="flex:1;min-width:0" placeholder="Folder path, for example D:\\Saves\\My campaign" value="${esc(p && p.saves_folder || '')}"><button id="sv-browse">Browse…</button></div>
-    ${opt('shared', 'Use my existing saves', `The game's normal "${sd}" folder, like playing without this app.`)}
+    ${keep ? '' : opt('shared', 'Use my existing saves', `The game's normal "${sd}" folder, like playing without this app.`)}
+    ${keep && p ? `<label class="srow"><span class="rt"><b>Ask where the saves come from when I press Play</b><span class="hint">A short menu: play with this playset's own saves, or copy saves in from another playset first.</span></span><input type="checkbox" id="sv-ask" ${p.ask_saves === false ? '' : 'checked'}></label>
+    <div class="acts" style="margin:4px 0 8px"><button id="sv-import" title="Copy saves from another playset, the game's own saves or a folder into this playset's save folder">Import saves now…</button></div>` : ''}
     <p class="mut" style="font-size:12px">Nothing is ever deleted: while a playset with its own saves plays, your "${sd}" folder waits next to it as "${sd} (shared)" and comes back when a playset that uses it plays. Applies when the game is started from this app.</p></div>`;
 }
 function wireSavesChoice() {
+  if ($('sv-import')) $('sv-import').onclick = guard(async () => { const p = cur(); if (!p) return; $('dlg').close(); await savesMenu(p, false); load(); });
   const sync = () => { $('sv-pick').style.display = savesMode() === 'folder' ? '' : 'none'; };
   document.querySelectorAll('[name=sv-mode]').forEach(r => r.onchange = sync);
   $('sv-browse').onclick = guard(async () => {
@@ -1539,7 +1780,79 @@ function savesMode() { const r = document.querySelector('[name=sv-mode]:checked'
 function savesFields() {   // -> {separate_saves, saves_folder} from the choice; throws when a folder is wanted but not given
   const m = savesMode(), path = $('sv-path').value.trim();
   if (m === 'folder' && !path) { $('sv-path').focus(); throw new Error('Choose the folder for this playset\'s saves (Browse…), or pick another option.'); }
-  return {separate_saves: m !== 'shared', saves_folder: m === 'folder' ? path : ''};
+  return {separate_saves: m !== 'shared', saves_folder: m === 'folder' ? path : '', ...($('sv-ask') ? {ask_saves: $('sv-ask').checked} : {})};
+}
+
+// Where this playset's saves come from. Victoria 3 shows it on Play; Playset settings has "Import saves now…".
+// The playset always keeps its own save folder: "own" just plays; "import" first copies saves in (never moves them).
+// Resolves true to carry on (start the game), false when cancelled.
+async function savesMenu(p, launching) {
+  const sources = (await api(`playsets/${p.id}/saves-sources`, {})).sources;
+  const d = $('dlg'); if (d.open) d.close();
+  d.className = 'mid';
+  const opts = [...sources.map((s, i) => `<option value="${i}">${esc(s.kind === 'game' ? s.name : 'Playset: ' + s.name)} (${s.count} save${s.count === 1 ? '' : 's'})</option>`), '<option value="folder">A folder I choose…</option>'];
+  d.innerHTML = `<h2 style="margin-top:0">Saves for "${esc(p.name)}"</h2>
+    <p class="mut">This playset keeps a save folder of its own, and the game uses it while this playset plays.</p>
+    <label class="srow"><span class="rt"><b>${launching ? 'Play with its own saves' : 'Keep its own saves'}</b><span class="hint">Nothing is copied.</span></span><input type="radio" name="sm-mode" value="own" checked></label>
+    <label class="srow"><span class="rt"><b>Bring saves in from somewhere else first</b><span class="hint">They are copied into this playset's folder. The originals stay where they are.</span></span><input type="radio" name="sm-mode" value="import"></label>
+    <div id="sm-imp" style="display:none">
+      <select id="sm-src" style="width:100%">${opts.join('')}</select>
+      <div id="sm-pick" class="acts" style="margin:6px 0;display:none"><input id="sm-path" style="flex:1;min-width:0" placeholder="Folder path, for example D:\Old saves"><button id="sm-browse">Browse…</button></div>
+      <div class="acts" style="margin-top:6px"><label style="color:var(--ink);font-size:14px"><input type="checkbox" id="sm-all" checked> All saves</label><span id="sm-info" class="mut"></span></div>
+      <div id="sm-list" style="max-height:30vh;overflow:auto;margin:4px 0"></div>
+      <p class="mut" style="margin:6px 0 2px">If a save with the same name is already in this playset:</p>
+      <label class="srow"><span class="rt">Keep mine, skip the new one</span><input type="radio" name="sm-clash" value="skip" checked></label>
+      <label class="srow"><span class="rt">Keep both</span><input type="radio" name="sm-clash" value="both"></label>
+      <label class="srow"><span class="rt">Replace mine <span class="hint">(mine is kept in a backup folder, not deleted)</span></span><input type="radio" name="sm-clash" value="replace"></label>
+    </div>
+    ${launching ? `<label style="display:block;margin-top:10px;color:var(--ink);font-size:14px"><input type="checkbox" id="sm-noask"> Don't ask again for this playset <span class="mut">(Playset settings turns it back on)</span></label>` : ''}
+    <div class="dlg-btns"><span></span><span><button id="sm-cancel">Cancel</button> <button id="sm-go" class="pri">${launching ? '▶ Play' : 'Import'}</button></span></div>`;
+  d.showModal();
+  let files = {count: 0, files: []};
+  const mode = () => document.querySelector('[name=sm-mode]:checked').value;
+  const source = () => { const v = $('sm-src').value; return v === 'folder' ? {kind: 'folder', path: $('sm-path').value.trim()} : sources[+v]; };
+  const draw = () => {
+    $('sm-list').innerHTML = files.files.map((f, i) => `<label style="display:flex;gap:8px;align-items:center;color:var(--ink);font-size:13px;margin:2px 0"><input type="checkbox" data-sm="${i}" ${$('sm-all').checked ? 'checked' : ''}> ${esc(f.path)} <span class="mut">${new Date(f.mtime * 1000).toLocaleDateString()}</span></label>`).join('');
+    $('sm-info').textContent = files.count ? `${files.count} save${files.count === 1 ? '' : 's'}${files.count > files.files.length ? `, newest ${files.files.length} listed` : ''}` : 'No saves found there.';
+  };
+  const look = guard(async () => {
+    $('sm-pick').style.display = $('sm-src').value === 'folder' ? '' : 'none';
+    if ($('sm-src').value === 'folder' && !$('sm-path').value.trim()) { files = {count: 0, files: []}; return draw(); }
+    files = await api(`playsets/${p.id}/saves-files`, {source: source()}); draw();
+  });
+  const sync = () => { $('sm-imp').style.display = mode() === 'import' ? '' : 'none'; if (mode() === 'import') look(); };
+  document.querySelectorAll('[name=sm-mode]').forEach(r => r.onchange = sync);
+  $('sm-src').onchange = look;
+  $('sm-path').onchange = look;
+  $('sm-all').onchange = () => d.querySelectorAll('[data-sm]').forEach(b => b.checked = $('sm-all').checked);
+  $('sm-browse').onclick = guard(async () => {
+    const r = await api('pick-saves-folder', {start: $('sm-path').value.trim(), title: 'Choose the folder that holds the saves'});
+    if (r.path) { $('sm-path').value = r.path; look(); }
+  });
+  return new Promise(resolve => {
+    let over = false;
+    const end = v => { if (!over) { over = true; resolve(v); } if (d.open) d.close(); };
+    // closing the menu any other way (Esc) cancels; a 'close' still queued from the dialog that was open before is ignored: this one is open
+    const onClose = () => { if (d.open) return; d.removeEventListener('close', onClose); end(false); };
+    d.addEventListener('close', onClose);
+    $('sm-cancel').onclick = () => end(false);
+    $('sm-go').onclick = guard(async () => {
+      $('sm-go').disabled = true;
+      try {
+        if (mode() === 'import') {
+          if (!files.count) throw new Error('There are no saves to bring in from there.');
+          const boxes = [...d.querySelectorAll('[data-sm]')], some = boxes.filter(b => b.checked);
+          if (!some.length) throw new Error('Tick at least one save, or choose "Keep its own saves".');
+          const everything = some.length === boxes.length;   // every listed save ticked: take all of them, listed or not
+          const r = await api(`playsets/${p.id}/import-saves`, {source: source(), files: everything ? null : some.map(b => files.files[+b.dataset.sm].path),
+            on_clash: document.querySelector('[name=sm-clash]:checked').value});
+          toast(`Copied ${r.copied} save${r.copied === 1 ? '' : 's'} into "${p.name}"` + (r.skipped ? ` (${r.skipped} already there, kept)` : '') + (r.replaced ? `. ${r.replaced} replaced: the old ones are in ${r.backup}` : '') + '.');
+        }
+        if (launching && $('sm-noask').checked) await patch({ask_saves: false});
+        end(true);
+      } finally { $('sm-go').disabled = false; }
+    });
+  });
 }
 
 // New playset: a name, and (for games whose saves this app can switch) which saves it starts with.
@@ -1673,7 +1986,7 @@ $('cfg').onclick = () => {
     <label>Name</label><input type="text" id="c-name" maxlength="60" value="${esc(p.name)}">
     <label>Notes</label><textarea id="c-notes" maxlength="2000">${esc(p.notes)}</textarea>
     <label>Extra launch arguments (one per line, e.g. -debug_mode)</label><textarea id="c-args">${esc(p.launch_args.join('\n'))}</textarea>
-    ${S.game.has_saves ? savesChoice(p) + `<div class="mut" style="font-size:12px"><button id="c-home" title="This playset keeps the game's existing saves; every other playset of this game gets a save folder of its own">Keep the game's saves with this playset only</button></div>` : ''}
+    ${S.game.has_saves ? savesChoice(p) + `<div class="mut" style="font-size:12px"><button id="c-home" ${S.game.saves_prompt ? 'hidden' : ''} title="This playset keeps the game's existing saves; every other playset of this game gets a save folder of its own">Keep the game's saves with this playset only</button></div>` : ''}
     <div class="dlg-btns"><span><button id="c-dup">Duplicate</button> <button id="c-exp" title="A playset file another copy of this app can import">Export</button> <button id="c-txt" title="The mod list as plain text: one mod per line, readable by people and by Import">Export as text</button> <button id="c-lnk" title="A desktop icon that starts the game with this playset straight away, without opening this app" ${S.game.custom ? 'hidden' : ''}>Desktop shortcut</button> <button id="c-pre" title="Keep this Workshop mod list as a reusable preset">Save as preset</button> <button id="c-del" class="danger">Delete</button></span>
     <span><button id="c-cancel">Cancel</button> <button id="c-save" class="pri">Save</button></span></div>`;
   d.showModal();
@@ -1718,6 +2031,285 @@ $('cfg').onclick = () => {
   });
 };
 
+// ---- playset groups (docs/28): the app's own file; nothing here reaches a game, the launcher or a shared playset ----
+// Icons: small generic drawings on a 24 x 24 grid (stroke only, so they take the colour of the text or of the group).
+const ICONS = {
+  folder: '<path d="M3 6.5A1.5 1.5 0 0 1 4.5 5H9l2 2.5h8.5A1.5 1.5 0 0 1 21 9v9a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 18z"/>',
+  star: '<path d="M12 3.5l2.6 5.4 5.9.8-4.3 4.1 1 5.9L12 17l-5.2 2.7 1-5.9L3.5 9.7l5.9-.8z"/>',
+  calendar: '<path d="M4 6.5h16V20H4z M4 10.5h16 M8 3.5v5 M16 3.5v5"/>',
+  clock: '<circle cx="12" cy="12" r="8.5"/><path d="M12 7v5l3.5 2"/>',
+  globe: '<circle cx="12" cy="12" r="8.5"/><path d="M3.5 12h17 M12 3.5c3 3 3 14 0 17 M12 3.5c-3 3-3 14 0 17"/>',
+  wand: '<path d="M5 19L15 9 M14 6.5l3.5 3.5 M18.5 3v3 M17 4.5h3 M6 6v2.5 M4.75 7.25h2.5 M19 14v2.5 M17.75 15.25h2.5"/>',
+  flask: '<path d="M9.5 3.5h5 M10.5 3.5v6L5 19a1.2 1.2 0 0 0 1 1.8h12a1.2 1.2 0 0 0 1-1.8l-5.5-9.5v-6 M7.5 15h9"/>',
+  sword: '<path d="M19.5 4.5l-9 9 M15 4.5h4.5V9 M8.5 11.5l4 4 M5.5 18.5l-2 2 M7 14l3 3"/>',
+  shield: '<path d="M12 3.5l7 2.5v5.5c0 4.2-2.8 7.2-7 9-4.2-1.8-7-4.8-7-9V6z"/>',
+  crown: '<path d="M4 19h16 M4.5 17l-1-9 5 4 3.5-6 3.5 6 5-4-1 9z"/>',
+  castle: '<path d="M4 20V8h3v2h2V8h2v2h2V8h2v2h2V8h3v12z M10 20v-4.5a2 2 0 0 1 4 0V20"/>',
+  book: '<path d="M4 5.5A1.5 1.5 0 0 1 5.5 4H12v16H5.5A1.5 1.5 0 0 1 4 18.5z M12 4h6.5A1.5 1.5 0 0 1 20 5.5v13a1.5 1.5 0 0 1-1.5 1.5H12"/>',
+  gear: '<circle cx="12" cy="12" r="3"/><path d="M10.4 3.5h3.2l.5 2.4 1.7.7 2.1-1.3 2.2 2.2-1.3 2.1.7 1.7 2.4.5v3.2l-2.4.5-.7 1.7 1.3 2.1-2.2 2.2-2.1-1.3-1.7.7-.5 2.4h-3.2l-.5-2.4-1.7-.7-2.1 1.3-2.2-2.2 1.3-2.1-.7-1.7-2.4-.5v-3.2l2.4-.5.7-1.7-1.3-2.1 2.2-2.2 2.1 1.3 1.7-.7z"/>',
+  tank: '<rect x="3" y="14.5" width="18" height="5" rx="2.5"/><path d="M7 14.5V11h8v3.5 M15 12.6h6 M7.5 17h.01 M12 17h.01 M16.5 17h.01"/>',
+  plane: '<path d="M12 3l2 7 7 3.5v2l-7-1.5-.5 4 2.5 1.8V21l-4-1-4 1v-1.2l2.5-1.8-.5-4-7 1.5v-2L10 10z"/>',
+  ship: '<path d="M3 15l2 4h14l2-4z M12 4v11 M12 5l6 7h-6 M12 7l-5 5h5"/>',
+  flag: '<path d="M5 21V4 M5 4.5h12l-2.5 4 2.5 4H5"/>',
+  leaf: '<path d="M5 19C5 10 10 5 20 4c0 10-5 15-14 15z M5 19l8-8"/>',
+  flame: '<path d="M12 3c1 4 5 5.5 5 10a5 5 0 0 1-10 0c0-2 1-3 2-4 .3 1.5 1 2 2 2 0-3-1-5 1-8z"/>',
+  skull: '<path d="M12 3.5a7 7 0 0 0-7 7c0 2.5 1.2 4 3 5V19h2v-2h4v2h2v-3.5c1.8-1 3-2.5 3-5a7 7 0 0 0-7-7z"/><circle cx="9" cy="11" r="1.3"/><circle cx="15" cy="11" r="1.3"/>',
+  heart: '<path d="M12 20s-7.5-4.5-7.5-10A4.2 4.2 0 0 1 12 7.5 4.2 4.2 0 0 1 19.5 10C19.5 15.5 12 20 12 20z"/>',
+  bolt: '<path d="M13 3L5 13.5h6L10 21l8-10.5h-6z"/>',
+  bookmark: '<path d="M6.5 3.5h11V21L12 17l-5.5 4z"/>',
+  puzzle: '<path d="M10 4a2 2 0 0 1 4 0v1.5h4.5V10H20a2 2 0 0 1 0 4h-1.5v5.5H14V18a2 2 0 0 0-4 0v1.5H5.5V14H7a2 2 0 0 0 0-4H5.5V5.5H10z"/>',
+  search: '<circle cx="10.5" cy="10.5" r="6.5"/><path d="M15.5 15.5L21 21"/>',
+  home: '<path d="M3.5 11.5L12 4l8.5 7.5 M6 10v10h12V10 M10 20v-5h4v5"/>',
+  coin: '<circle cx="12" cy="12" r="8.5"/><path d="M12 7v10 M9.5 9.5h4a1.5 1.5 0 0 1 0 3h-3a1.5 1.5 0 0 0 0 3h4.5"/>',
+  anchor: '<circle cx="12" cy="4.8" r="1.8"/><path d="M12 6.6V21 M7.5 10.5h9 M4.5 14c.5 4 3.5 7 7.5 7s7-3 7.5-7 M3.5 14h2 M18.5 14h2"/>',
+};
+// the main tabs' icons (same style; Crash help (beta) has none)
+const TAB_ICONS = {
+  order: '<path d="M9 6.5h11 M9 12h11 M9 17.5h11 M4.5 6.5h.01 M4.5 12h.01 M4.5 17.5h.01"/>',
+  library: '<path d="M3 5h4.5v14H3z M9.5 5H14v14H9.5z M15.8 6.2l3.9-1 2.1 13.4-3.9 1z"/>',
+  problems: '<path d="M12 3.8l9 15.7H3z M12 10v4.5 M12 17.2h.01"/>',
+  conflicts: '<path d="M4 7h12 M13 4l3 3-3 3 M20 17H8 M11 14l-3 3 3 3"/>',
+  files: '<path d="M6 3.5h8l4.5 4.5v12.5H6z M14 3.5V8h4.5 M9 13h6 M9 16.5h6"/>',
+  compare: '<path d="M3.5 5h7v14h-7z M13.5 5h7v14h-7z M6 9h2.5 M16 9h2.5 M6 12.5h2.5 M16 12.5h2.5"/>',
+  presets: '<path d="M4 7h9.5 M16.5 7H20 M15 4.5v5 M4 17h2.5 M9.5 17H20 M8 14.5v5"/>',
+};
+const ico = (name, cls = '') => `<svg class="ico ${cls}" viewBox="0 0 24 24" aria-hidden="true">${ICONS[name] || TAB_ICONS[name] || ICONS.folder}</svg>`;
+// the icon a group shows when its owner has not picked one: by its name (a suggestion; nothing is written to the file for it)
+const DEFAULT_ICONS = {'alternate start dates': 'calendar', 'magic': 'wand', 'total conversions': 'globe', 'tech mods': 'gear', 'flavor': 'flag', 'flavour': 'flag',
+  'testing mods': 'flask', 'general (1836 setups)': 'home', 'unsorted': 'folder'};
+const groupIcon = g => (g.icon && ICONS[g.icon] ? g.icon : DEFAULT_ICONS[String(g.name || '').trim().toLowerCase()] || 'folder');
+const PS_COLORS = {red: '#e0605a', orange: '#e39345', gold: '#d9b95c', green: '#6fb56a', teal: '#4fb3a8', blue: '#5b9bd5', purple: '#a07bd6', pink: '#d97aa8', grey: '#9a9a9a'};
+const groupColor = g => (/^#[0-9a-fA-F]{6}$/.test(g.color || '') ? g.color : PS_COLORS[g.color] || '');
+
+let psQ = '', psDrag = null, psSuppressClick = false;
+const starredOpen = () => { try { return localStorage.getItem('psStarredClosed') !== '1'; } catch (e) { return true; } };
+function applySideWidth() {   // the width the user chose (Settings file, 0 = the default); the page remembers nothing else about it
+  const w = (GI && GI.settings && GI.settings.sidebar_width) || 0;
+  if ($('app').style.getPropertyValue('--side-w') !== (w ? w + 'px' : '')) { if (w) $('app').style.setProperty('--side-w', w + 'px'); else $('app').style.removeProperty('--side-w'); }
+}
+function psRowHtml(x, o = {}) {
+  const cls = ['ps', 'in-group', x.id === S.active ? 'on' : '', o.dim ? 'dim' : ''].filter(Boolean).join(' ');
+  return `<div class="${cls}" data-ps="${esc(x.id)}"${o.starred ? ' data-starred="1"' : ''} title="${esc(x.name)}"><button class="star ${x.favorite ? 'on' : ''}" data-favps="${esc(x.id)}" title="${x.favorite ? 'Remove from Starred' : 'Star: also list it under Starred at the top'}" aria-label="${x.favorite ? 'Unstar' : 'Star'}">${x.favorite ? '★' : '☆'}</button><span class="grow">${esc(x.name)}</span><span class="mut">${x.mods.length - x.disabled.length}</span></div>`;
+}
+function renderPlaysets() {
+  applySideWidth();
+  const byId = new Map(S.playsets.map(x => [x.id, x])), q = psQ.trim().toLowerCase(), f = $('psq');
+  f.hidden = S.playsets.length <= 6 && !psQ; if (f.value !== psQ) f.value = psQ;
+  const act = byId.get(S.active), dr = psDrag && psDrag.started ? psDrag : null, match = x => !q || x.name.toLowerCase().includes(q);
+  const out = [];
+  const starred = S.playsets.filter(x => x.favorite && match(x));   // a view, not a group: the playsets stay in their own groups too
+  if (starred.length) {
+    const open = starredOpen() || !!q;
+    out.push(`<div class="psg starredh" data-psg-starred="1" title="The playsets you starred. Click to ${open ? 'collapse' : 'expand'}"><span class="tw">${open ? '▾' : '▸'}</span>${ico('star', 'gic')}<span class="grow">Starred</span><span>${starred.length}</span></div>`);
+    if (open) out.push(...starred.map(x => psRowHtml(x, {starred: true, dim: dr && dr.id === x.id})));
+  }
+  for (const g of S.groups || []) {
+    let items = g.playsets.map(id => byId.get(id)).filter(Boolean);
+    const total = items.length;
+    if (q) { items = items.filter(match); if (!items.length) continue; }
+    const open = !g.collapsed || !!q, here = act && g.playsets.includes(act.id), target = dr && dr.gid === g.id, col = groupColor(g);
+    out.push(`<div class="psg ${here && !open ? 'has-on' : ''} ${target && !open ? 'over' : ''}" data-psg="${esc(g.id)}" title="${esc(g.name)}: click to ${open ? 'collapse' : 'expand'}; right-click for more"><span class="tw">${open ? '▾' : '▸'}</span>` +
+      `<span class="gic" ${col ? `style="color:${col}"` : ''}>${ico(groupIcon(g))}</span><span class="grow">${esc(g.name)}</span>` +
+      (here && !open ? `<span class="on-name" title="Open playset: ${esc(act.name)}">● ${esc(act.name)}</span>` : '') + `<span>${total}</span></div>`);
+    if (!open) continue;
+    const rows = items.map(x => psRowHtml(x, {dim: dr && dr.id === x.id}));
+    if (target) {   // the slot the dragged playset will land in: a copy of its row, with the others making room
+      const others = items.filter(x => x.id !== dr.id), at = Math.min(dr.index, others.length), p = byId.get(dr.id);
+      const ph = `<div class="ps in-group ph" data-ph="1"><span class="grow">${esc(p.name)}</span><span class="mut">${p.mods.length - p.disabled.length}</span></div>`;
+      if (at >= others.length) rows.push(ph); else rows.splice(items.indexOf(others[at]), 0, ph);
+    }
+    out.push(...(rows.length ? rows : [`<div class="psg-empty" data-empty-of="${esc(g.id)}">Empty. Drag a playset here, or right-click one.</div>`]));
+  }
+  $('pslist').innerHTML = out.join('');
+}
+async function groupCall(act, body) {
+  const r = await api('playset-groups/' + act, body); S.groups = r.groups; renderPlaysets(); return r;
+}
+$('psq').oninput = () => { psQ = $('psq').value; renderPlaysets(); };
+
+// ---- the window to make or edit a group: name, icon, colour ----
+function openGroupDialog(g, done) {
+  const d = $('dlg'); d.className = 'mid';
+  let icon = g ? g.icon || '' : '', color = g ? g.color || '' : '';
+  d.innerHTML = `<h2 style="margin-top:0">${g ? 'Edit group' : 'New group'}</h2>
+    <label>Name</label><input type="text" id="gd-name" maxlength="60" autocomplete="off" value="${esc(g ? g.name : '')}" placeholder="For example: Alternate start dates">
+    <label>Icon</label><div class="icopick" id="gd-icons">${Object.keys(ICONS).map(k => `<button type="button" class="ib" data-ic="${k}" title="${k}" aria-label="${k}">${ico(k)}</button>`).join('')}</div>
+    <div class="mut" style="font-size:12px">Not picking one lets the app choose from the name (a calendar for "start dates", a wand for "magic", and so on).</div>
+    <label>Colour (optional)</label><div class="swatches" id="gd-colors"><button type="button" class="sw none" data-co="" title="No colour" aria-label="No colour">∅</button>${Object.entries(PS_COLORS).map(([k, v]) => `<button type="button" class="sw" data-co="${k}" style="background:${v}" title="${k}" aria-label="${k}"></button>`).join('')}</div>
+    <div id="gd-err" class="warn" style="margin-top:8px"></div>
+    <div class="dlg-btns"><span></span><span><button type="button" id="gd-x">Cancel</button> <button type="button" class="pri" id="gd-ok">${g ? 'Save' : 'Create'}</button></span></div>`;
+  d.showModal();
+  const paint = () => {
+    const sug = !icon ? groupIcon({name: $('gd-name').value}) : '';
+    d.querySelectorAll('#gd-icons .ib').forEach(b => { b.classList.toggle('on', b.dataset.ic === icon); b.classList.toggle('sug', b.dataset.ic === sug); });
+    d.querySelectorAll('#gd-colors .sw').forEach(b => b.classList.toggle('on', b.dataset.co === color));
+  };
+  $('gd-icons').onclick = e => { const b = e.target.closest('.ib'); if (!b) return; icon = icon === b.dataset.ic ? '' : b.dataset.ic; paint(); };
+  $('gd-colors').onclick = e => { const b = e.target.closest('.sw'); if (!b) return; color = b.dataset.co; paint(); };
+  $('gd-name').oninput = paint; paint();
+  $('gd-x').onclick = () => d.close();
+  const save = async () => {
+    const name = $('gd-name').value.trim(), err = $('gd-err');
+    if (!name) { err.textContent = 'Give the group a name.'; $('gd-name').focus(); return; }
+    $('gd-ok').disabled = true;
+    try {
+      if (g) { await groupCall('edit', {id: g.id, name, icon, color}); d.close(); }
+      else { const r = await groupCall('create', {name, ...(icon ? {icon} : {}), ...(color ? {color} : {})}); d.close(); if (done) await done(r.id); }
+    } catch (e) { if (e instanceof Stale) { d.close(); return; } err.textContent = e.message; $('gd-ok').disabled = false; }
+  };
+  $('gd-ok').onclick = save;
+  $('gd-name').onkeydown = e => { if (e.key === 'Enter') { e.preventDefault(); save(); } };
+  $('gd-name').focus(); $('gd-name').select();
+}
+$('newgrp').onclick = () => openGroupDialog(null);
+
+// ---- menus on a group's heading ----
+function ctxAt(e, html) {
+  closePsMenu();
+  const m = document.createElement('div');
+  m.id = 'psmenu'; m.className = 'ctx'; m.setAttribute('role', 'menu'); m.innerHTML = html;
+  document.body.appendChild(m);
+  const r = m.getBoundingClientRect();
+  m.style.left = Math.max(4, Math.min(e.clientX, innerWidth - r.width - 4)) + 'px';
+  m.style.top = Math.max(4, Math.min(e.clientY, innerHeight - r.height - 4)) + 'px';
+  m.querySelector('button').focus();
+  return m;
+}
+document.addEventListener('contextmenu', e => {   // right-click on a group's heading
+  const h = e.target.closest && e.target.closest('#pslist [data-psg]');
+  if (!h) return;
+  e.preventDefault();
+  const gs = S.groups || [], g = gs.find(x => x.id === h.dataset.psg); if (!g) return;
+  const named = gs.filter(x => !x.default), i = named.indexOf(g);
+  const m = ctxAt(e, `<div class="ctx-h">${esc(g.name)}</div>
+    <button data-gm="edit" role="menuitem">Edit group…</button>
+    ${g.default ? '' : `<button data-gm="up" role="menuitem" ${i === 0 ? 'disabled' : ''}>Move up</button><button data-gm="down" role="menuitem" ${i === named.length - 1 ? 'disabled' : ''}>Move down</button>`}
+    <button data-gm="new" role="menuitem">New group…</button>
+    ${g.default ? '' : '<hr><button data-gm="del" class="danger" role="menuitem">Delete group…</button>'}`);
+  m.onclick = guard(async ev => {
+    const k = ev.target.dataset && ev.target.dataset.gm; if (!k || ev.target.disabled) return;
+    closePsMenu();
+    if (k === 'edit') return openGroupDialog(g);
+    if (k === 'new') return openGroupDialog(null);
+    if (k === 'up' || k === 'down') {
+      const ids = named.map(x => x.id), j = ids.indexOf(g.id), t = k === 'up' ? j - 1 : j + 1;
+      [ids[j], ids[t]] = [ids[t], ids[j]]; return void await groupCall('reorder', {ids});
+    }
+    if (k === 'del') {
+      if (!confirm(`Delete the group "${g.name}"?` + (g.playsets.length ? `\n\nIts ${g.playsets.length} playset${g.playsets.length === 1 ? '' : 's'} are not deleted; they move to "${gs.find(x => x.default).name}".` : ''))) return;
+      await groupCall('delete', {id: g.id}); toast(`Deleted the group "${g.name}".`);
+    }
+  });
+});
+// click a heading: collapse or expand (kept in the app's file; Starred, which is not a stored group, is remembered by this page)
+document.addEventListener('click', e => { if (psSuppressClick) { e.stopPropagation(); e.preventDefault(); } }, true);   // the click that ends a drag opens nothing
+document.addEventListener('click', guard(async e => {
+  if (!S) return;
+  const sh = e.target.closest && e.target.closest('#pslist [data-psg-starred]');
+  if (sh) { try { localStorage.setItem('psStarredClosed', starredOpen() ? '1' : '0'); } catch (x) { /* a convenience only */ } return renderPlaysets(); }
+  const h = e.target.closest && e.target.closest('#pslist [data-psg]'); if (!h) return;
+  const g = (S.groups || []).find(x => x.id === h.dataset.psg); if (!g) return;
+  g.collapsed = !g.collapsed; renderPlaysets();
+  await api('playset-groups/collapse', {id: g.id, collapsed: g.collapsed});
+}));
+
+// ---- drag a playset: it follows the pointer, a copy of its row marks the slot it will land in, the other rows make room ----
+// Dropping on a heading puts it last in that group; a collapsed group opens after a second of hovering; Esc cancels; the list
+// scrolls when the pointer is near its edge. Pointer events (not the browser's own drag) so every part can be shown and tested.
+const dragSlot = (x, y) => {   // -> {gid, index, expand?} | 'keep' | null (a drop here does nothing)
+  const side = $('side').getBoundingClientRect();
+  if (x < side.left || x > side.right || y < side.top || y > side.bottom) return null;
+  const el = document.elementFromPoint(x, y), list = $('pslist');
+  if (!el || !list.contains(el)) return el && $('side').contains(el) && !el.closest('.side-btns, .side-foot') ? 'keep' : null;
+  const gs = S.groups || [], d = psDrag;
+  if (el.closest('[data-ph]')) return 'keep';
+  const row = el.closest('[data-ps]');
+  if (row) {
+    if (row.dataset.starred) return null;
+    const g = gs.find(z => z.playsets.includes(row.dataset.ps)); if (!g) return null;
+    const others = g.playsets.filter(p => p !== d.id);
+    if (row.dataset.ps === d.id) return {gid: g.id, index: g.playsets.indexOf(d.id)};
+    const r = row.getBoundingClientRect(), pos = others.indexOf(row.dataset.ps);
+    return {gid: g.id, index: y < r.top + r.height / 2 ? pos : pos + 1};
+  }
+  const head = el.closest('[data-psg]');
+  if (head) { const g = gs.find(z => z.id === head.dataset.psg); return g ? {gid: g.id, index: g.playsets.filter(p => p !== d.id).length, expand: g.collapsed} : null; }
+  const empty = el.closest('[data-empty-of]');
+  if (empty) return {gid: empty.dataset.emptyOf, index: 0};
+  return el.closest('[data-psg-starred]') ? null : 'keep';
+};
+function dragStart(e) {
+  const row = document.querySelector(`#pslist [data-ps="${CSS.escape(psDrag.id)}"]:not([data-starred])`); if (!row) return dragEnd(true);
+  const r = row.getBoundingClientRect(), d = psDrag, g = (S.groups || []).find(z => z.playsets.includes(d.id));
+  d.started = true; d.dx = e.clientX - r.left; d.dy = e.clientY - r.top; d.og = g.id; d.oi = g.playsets.indexOf(d.id); d.gid = g.id; d.index = d.oi; d.x = e.clientX; d.y = e.clientY;
+  const gh = row.cloneNode(true); gh.className = 'ps in-group ps-ghost'; gh.removeAttribute('data-ps'); gh.style.width = r.width + 'px';
+  document.body.appendChild(gh); d.ghost = gh;
+  document.body.classList.add('psdragging');
+  renderPlaysets();
+  d.raf = setTimeout(dragTick, 30);
+}
+function dragMove(x, y) {
+  const d = psDrag; d.x = x; d.y = y;
+  d.ghost.style.left = (x - d.dx) + 'px'; d.ghost.style.top = (y - d.dy) + 'px';
+  const s = dragSlot(x, y);
+  document.body.classList.toggle('psnodrop', s === null);
+  if (s === 'keep') return;
+  clearTimeout(d.hoverT); d.hoverT = null;
+  if (s && s.expand) d.hoverT = setTimeout(() => {   // a collapsed group opens while a playset hovers over its heading
+    const g = (S.groups || []).find(z => z.id === s.gid); if (!g || !psDrag) return;
+    g.collapsed = false; api('playset-groups/collapse', {id: g.id, collapsed: false}).catch(() => {}); renderPlaysets();
+  }, 900);
+  const gid = s ? s.gid : null, index = s ? s.index : 0;
+  if (gid !== d.gid || index !== d.index) { d.gid = gid; d.index = index; renderPlaysets(); }
+}
+function dragTick() {   // scroll the sidebar while the pointer is near its top or bottom edge
+  const d = psDrag; if (!d || !d.started) return;
+  const side = $('pslist'), r = side.getBoundingClientRect(), edge = 48;
+  const v = d.y < r.top + edge ? -Math.ceil((r.top + edge - d.y) / 4) : d.y > r.bottom - edge ? Math.ceil((d.y - (r.bottom - edge)) / 4) : 0;
+  if (v && d.y >= r.top - 40 && d.y <= r.bottom + 40) { const before = side.scrollTop; side.scrollTop += v; if (side.scrollTop !== before) dragMove(d.x, d.y); }
+  d.raf = setTimeout(dragTick, 30);
+}
+async function dragEnd(cancel) {
+  const d = psDrag; psDrag = null;
+  if (!d) return;
+  clearTimeout(d.hoverT); clearTimeout(d.raf);
+  if (d.ghost) d.ghost.remove();
+  document.body.classList.remove('psdragging', 'psnodrop');
+  if (!d.started) return;
+  psSuppressClick = true; setTimeout(() => { psSuppressClick = false; }, 0);
+  const moved = !cancel && d.gid && !(d.gid === d.og && d.index === d.oi);
+  renderPlaysets();
+  if (moved) await groupCall('move', {playset: d.id, group: d.gid, index: d.index});
+}
+document.addEventListener('pointerdown', e => {
+  if (e.button !== 0 || psDrag || psQ.trim() || !S) return;
+  const row = e.target.closest && e.target.closest('#pslist .ps[data-ps]:not([data-starred])');
+  if (!row || e.target.closest('button') || !(S.groups || []).some(g => g.playsets.includes(row.dataset.ps))) return;
+  psDrag = {id: row.dataset.ps, sx: e.clientX, sy: e.clientY, started: false};
+});
+document.addEventListener('pointermove', e => {
+  const d = psDrag; if (!d) return;
+  if (!d.started) { if (Math.hypot(e.clientX - d.sx, e.clientY - d.sy) < 6) return; dragStart(e); if (!psDrag) return; }
+  dragMove(e.clientX, e.clientY);
+});
+document.addEventListener('pointerup', guard(async () => { if (psDrag) await dragEnd(false); }));
+document.addEventListener('pointercancel', () => { if (psDrag) dragEnd(true); });
+document.addEventListener('keydown', e => { if (e.key === 'Escape' && psDrag && psDrag.started) { e.preventDefault(); e.stopPropagation(); dragEnd(true); } }, true);
+window.addEventListener('blur', () => { if (psDrag) dragEnd(true); });
+
+// ---- a wider sidebar, and an edge to drag (the width is kept in the app's settings) ----
+(function sideGrip() {
+  const grip = $('sidegrip'); let drag = null;
+  grip.onpointerdown = e => { e.preventDefault(); grip.setPointerCapture(e.pointerId); drag = {x: e.clientX, w: $('side').getBoundingClientRect().width}; document.body.classList.add('sizing'); };
+  grip.onpointermove = e => { if (drag) $('app').style.setProperty('--side-w', Math.max(220, Math.min(560, Math.round(drag.w + e.clientX - drag.x))) + 'px'); };
+  grip.onpointerup = guard(async e => {
+    if (!drag) return; drag = null; document.body.classList.remove('sizing');
+    const w = Math.round($('side').getBoundingClientRect().width);
+    GI.settings = await app('settings', {sidebar_width: Math.max(220, Math.min(560, w))});
+  });
+  grip.ondblclick = guard(async () => { GI.settings = await app('settings', {sidebar_width: 0}); applySideWidth(); });   // double-click: the default width again
+})();
+
 // ---- right-click menu on a playset in the list ("No mods" is built in: it has none) ----
 function closePsMenu() { const m = $('psmenu'); if (m) m.remove(); }
 document.addEventListener('contextmenu', e => {
@@ -1732,8 +2324,9 @@ document.addEventListener('contextmenu', e => {
     ${p.id === S.active ? '' : '<button data-pm="open" role="menuitem">Open</button>'}
     <button data-pm="rename" role="menuitem">Rename…</button>
     <button data-pm="dup" role="menuitem">Duplicate…</button>
-    <button data-pm="fav" role="menuitem">${p.favorite ? 'Remove from favourites' : 'Add to favourites'}</button>
+    <button data-pm="fav" role="menuitem">${p.favorite ? 'Remove from Starred' : 'Star this playset'}</button>
     <button data-pm="cfg" role="menuitem">Settings…</button>
+    <hr><div class="ctx-h">Move to group</div>${(S.groups || []).map(g => `<button data-pm="grp:${esc(g.id)}" role="menuitem">${g.playsets.includes(p.id) ? '✓ ' : ''}${esc(g.name)}</button>`).join('')}<button data-pm="grpnew" role="menuitem">New group…</button>
     <hr><button data-pm="del" class="danger" role="menuitem">Delete…</button>`;
   document.body.appendChild(m);
   const r = m.getBoundingClientRect();
@@ -1755,6 +2348,8 @@ document.addEventListener('contextmenu', e => {
     }
     if (k === 'fav') { await api(`playsets/${p.id}/update`, {favorite: !p.favorite}); return load(); }
     if (k === 'cfg') { await open(); return $('cfg').click(); }
+    if (k.startsWith('grp:')) { const gid = k.slice(4); if ((S.groups || []).some(g => g.id === gid && g.playsets.includes(p.id))) return; return void await groupCall('move', {playset: p.id, group: gid}); }
+    if (k === 'grpnew') return openGroupDialog(null, id => groupCall('move', {playset: p.id, group: id}));   // the playset moves into the new group
     if (k === 'del') {
       if (!confirm(`Delete playset "${p.name}"? Mods are not touched.` + (p.separate_saves ? `\n\nIts own saves stay on disk${p.saves_folder ? ' in ' + p.saves_folder : ' in the app folder'}.` : ''))) return;
       await api(`playsets/${p.id}/delete`, {}); toast(`Deleted "${p.name}".`); return load();
@@ -1832,7 +2427,18 @@ $('launchpart').onclick = guard(async () => {
   check(); d.showModal();
 });
 
+// Play asks where the saves come from: always for games that prompt (Victoria 3), and for any other game when this playset
+// has a save folder of its own that is still empty while saves exist elsewhere (otherwise the game starts with no saves).
+async function asksAboutSaves(p) {
+  if (!S.game.has_saves) return false;
+  if (S.game.saves_prompt) return true;
+  if (!p.separate_saves) return false;
+  try { const r = await api(`playsets/${p.id}/saves-sources`, {}); return !r.own && r.sources.length > 0; }
+  catch (e) { return false; }
+}
+
 async function launchCall(p, body) {
+  if (!p.virtual && p.ask_saves !== false && await asksAboutSaves(p) && !(await savesMenu(p, true))) return null;
   try { return await api(`playsets/${p.id}/launch`, body); }
   catch (e) {
     if (e.body && e.body.code === 'save_version') {
@@ -1900,7 +2506,7 @@ function setLogo(id) {
 async function useGame(id, first) {
   gen++; G = id; S = A = C = P = CR = RW = RWM = null; clearInterval(RWT); RWT = null; sel = null; tab = 'order'; cmpWith = null; lastMissing = []; steamQ = null; setupShown = false;
   try { localStorage.setItem('mm-game', id); } catch (e) { /* storage may be blocked */ }
-  if (location.hash.slice(1) !== id) history.replaceState(null, '', '#' + id);
+  if (!navCur && location.hash.slice(1) !== id) history.replaceState(history.state, '', '#' + id);   // later moves between games get their own entry (navSync), the one being left keeps its state
   const g = GI.games.find(x => x.id === id);
   applyTheme(g);
   $('game').value = id;
@@ -1910,6 +2516,82 @@ async function useGame(id, first) {
   $('view').innerHTML = ''; $('pslist').innerHTML = ''; $('psfixed').innerHTML = ''; $('title').textContent = g.name; $('drawer').className = '';   // nothing of the game just left stays on screen
   try { await load(first); } finally { busy(false); }
 }
+// ---- Back / Forward ----
+// Every move to another game, playset or tab is one history entry (pushState); opening a mod only updates the entry (replaceState), so
+// a click inside a list never fills the history. The entry holds plain strings; nothing in it is trusted: navClean checks every id
+// against what is on screen now and falls back to the area itself. The first entry is a marker that only sends you forward again, so
+// Back can never leave the app. (The block between the two NAV-PURE lines has no page access: tests/test_navstate.py runs it in Node.)
+// NAV-PURE-START
+const NAV_TABS = ['order', 'library', 'problems', 'conflicts', 'files', 'compare', 'presets', 'crash', 'rnw'];
+const navStr = (v, n) => typeof v === 'string' && v.length > 0 && v.length <= n && !/[\u0000-\u001f]/.test(v) ? v : '';
+function navClean(raw, ctx) {   // raw: whatever the history entry held; ctx: {game, games, playsets, mods, tabs} -> {g, p, t, m}
+  const r = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
+  const g = navStr(r.g, 64), game = ctx.games.includes(g) ? g : ctx.game, here = game === ctx.game;   // playset and mod ids only mean something in the open game
+  const p = navStr(r.p, 100), t = navStr(r.t, 32), m = navStr(r.m, 300);
+  return {g: game, p: here && ctx.playsets.includes(p) ? p : '', t: ctx.tabs.includes(t) ? t : 'order', m: here && ctx.mods.includes(m) ? m : ''};
+}
+function navPlan(prev, next) {   // -> 'push' (a new place), 'replace' (the same place, something small changed) or 'none'
+  if (!prev) return 'replace';
+  if (prev.g !== next.g || prev.p !== next.p || prev.t !== next.t) return 'push';
+  return prev.m !== next.m ? 'replace' : 'none';
+}
+// NAV-PURE-END
+let navCur = null, navBusy = 0, navTok = 0;
+const tabAvailable = k => (k !== 'conflicts' || S.game.has_conflicts) && (k !== 'rnw' || S.game.id === 'eu5');
+const navNow = () => ({g: G, p: S.active, t: tab, m: sel || ''});
+function navSync() {   // called after every draw: record where the user is
+  if (navBusy || !S || !G || !S.active) return;
+  const now = navNow(), plan = navPlan(navCur, now);
+  navCur = now;
+  if (plan === 'none') return;
+  try { plan === 'push' ? history.pushState(now, '', '#' + G) : history.replaceState(now, '', '#' + G); } catch (e) { /* a browser may refuse: Back then simply does less */ }
+}
+async function enterTab() {   // what a tab needs when it is opened
+  if (tab === 'compare') { C = null; render(); await loadCompare(); }
+  if (tab === 'files') await loadFiles();
+  if (tab === 'rnw') await rnwEnter();
+}
+async function navApply(raw) {   // show the place a history entry names
+  const tok = ++navTok; navBusy++;
+  try {
+    const games = GI.games.map(x => x.id);
+    const first = navClean(raw, {game: G, games, playsets: [], mods: [], tabs: NAV_TABS});
+    if (first.g !== G) { await useGame(first.g, true); if (tok !== navTok) return; }
+    if (!S || !cur()) return;
+    const want = navClean(Object.assign({}, raw && typeof raw === 'object' ? raw : {}, {g: G}), {game: G, games: [G], playsets: [S.no_mods.id, ...S.playsets.map(x => x.id)], mods: S.mods.map(m => m.id), tabs: NAV_TABS.filter(tabAvailable)});
+    const now = navCur;
+    if (now && now.g === G && now.t === want.t && (!want.p || now.p === want.p) && now.m === want.m) return;   // already there
+    const change = want.p && want.p !== S.active;
+    if (change) { S.active = want.p; T = null; P = null; }
+    tab = want.t; sel = want.m || null;
+    render();
+    if (change) { activateQ = activateQ.then(() => api(`playsets/${want.p}/activate`, {}), () => api(`playsets/${want.p}/activate`, {})); await activateQ; if (tok !== navTok) return; analyse(); }
+    await enterTab();
+  } finally {
+    if (tok === navTok && S && S.active) {
+      navCur = navNow();
+      try { history.replaceState(navCur, '', '#' + G); } catch (e) { /* ignore */ }   // the entry now says what is really shown
+    }
+    navBusy--;
+  }
+}
+window.addEventListener('popstate', e => {
+  const st = e.state;
+  if (st && st.root) { history.go(1); return; }   // the start marker: Back stops here
+  if (!st || !GI || !S) return;                   // an entry this code did not make: the hash handler deals with it
+  const b = $('block'); if (b && !b.hidden) return;   // a job is running: leave the screen alone
+  const d = $('dlg'); if (d.open) d.close();
+  navApply(st).catch(err => fail(err, 'back'));
+});
+function navStart() {   // once, before the first game opens
+  try {
+    const st = history.state;
+    if (st && (st.root || st.g)) return;   // a reload of an entry that already has its marker below it
+    history.replaceState({root: 1}, '', location.href);
+    history.pushState({g: location.hash.slice(1)}, '', location.href);
+  } catch (e) { /* ignore */ }
+}
+
 // ---- games the user adds (beta) ----
 const ADD_GAME = '__add';
 function fillGames() {
@@ -1997,6 +2679,7 @@ setInterval(() => { fetch('/api/ping').catch(() => {}); }, 5000);   // "this pag
   let want = location.hash.slice(1);
   try { want = want || localStorage.getItem('mm-game') || ''; } catch (e) { /* ignore */ }
   want = GI.games.some(g => g.id === want) ? want : (GI.games.some(g => g.id === GI.last_game) ? GI.last_game : GI.games[0].id);
+  navStart();
   await useGame(want, true);
   bootSay('Ready');
   bootDone();

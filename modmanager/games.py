@@ -33,6 +33,7 @@ class Game:
     custom: bool = False         # made by the user in the app (beta), not built in
     playsets_file: str = ""      # the game's own playset list in the user dir; its active playset is what the game starts with
     saves_dir: str = ""          # save folder in the user dir that a playset can have its own copy of ("" = the kind's default)
+    saves_prompt: bool = False   # every playset always has its own save folder, and Play asks where its saves come from (import menu)
 
     @property
     def vanilla_dir_name(self):
@@ -64,7 +65,7 @@ class Game:
                 "theme": self.theme, "verified": self.verified, "kind": self.kind,
                 "has_conflicts": self.has_conflicts, "has_saves": self.has_saves,
                 "install_marker": "/".join(self.install_marker), "custom": self.custom,
-                "saves_dir": self.saves_dir_name}
+                "saves_dir": self.saves_dir_name, "saves_prompt": self.saves_prompt and self.has_saves}
 
 
 _COMMON = {"--ink": "#efe6d4", "--mut": "#a1928f"}
@@ -91,7 +92,7 @@ EU5 = Game(
 VIC3 = Game(
     id="vic3", name="Victoria 3", app_id="529340", user_dir_name="Victoria 3",
     install_dir_name="Victoria 3", install_marker=("game", "common"),
-    load_file="content_load.json", load_style="enabled_paths", def_dirs=("common", "events"),
+    load_file="content_load.json", load_style="enabled_paths", def_dirs=("common", "events"), saves_prompt=True,
     theme={**_COMMON, "--bg": "#0f0b0d", "--side": "#150e12", "--panel": "#1e1519", "--line": "#3a2a31",
            "--acc": "#d4b883", "--accink": "#fbf3e2", "--p1": "#8c3a58", "--p2": "#a34868", "--p3": "#6a2640"})
 

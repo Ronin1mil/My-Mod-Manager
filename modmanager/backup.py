@@ -27,7 +27,7 @@ MAX_FILES = 2000
 KEEP_SAFETY = 10   # automatic "before restore" copies kept in app-backups/
 
 _GAME = r"(?:cg-)?[a-z0-9][a-z0-9-]{0,39}"
-ALLOWED = re.compile(rf"^(?:settings\.json|custom_games\.json|{_GAME}/(?:playsets\.json|library\.json|presets/[a-z0-9][a-z0-9_.-]{{0,79}}\.json))$")
+ALLOWED = re.compile(rf"^(?:settings\.json|custom_games\.json|{_GAME}/(?:playsets\.json|library\.json|playset-groups\.json|presets/[a-z0-9][a-z0-9_.-]{{0,79}}\.json))$")
 
 
 class BadBackup(ValueError):
@@ -42,7 +42,7 @@ def _files(base):
         if (base / name).is_file():
             out.append((name, base / name))
     for d in sorted(p for p in base.iterdir() if p.is_dir() and not p.is_symlink()) if base.is_dir() else []:
-        for name in ("playsets.json", "library.json"):
+        for name in ("playsets.json", "library.json", "playset-groups.json"):
             f = d / name
             if f.is_file() and ALLOWED.match(f"{d.name}/{name}"):
                 out.append((f"{d.name}/{name}", f))

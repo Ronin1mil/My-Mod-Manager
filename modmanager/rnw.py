@@ -819,8 +819,13 @@ class Jobs:
     def _run(self, job, argv, cwd, on_done):
         out, proc = [], None
         try:
-            proc = self.proc = self.popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf-8",
-                                          errors="replace", cwd=str(cwd), creationflags=NO_WINDOW)
+            proc = self.popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf-8",
+                              errors="replace", cwd=str(cwd), creationflags=NO_WINDOW)
+            with self.lock:   # Cancel pressed while the program was still starting found no process to kill: end it now
+                self.proc = proc
+                cancelled_early = job["cancel"]
+            if cancelled_early:
+                _kill_tree(proc)
             for raw in proc.stdout:
                 line = raw.rstrip()
                 if not line:

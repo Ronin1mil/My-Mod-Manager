@@ -1,0 +1,259 @@
+{
+  "format": "modmanager-preset",
+  "id": "hoi4-millennium-dawn-mods-collection",
+  "game": "hoi4",
+  "name": "Millennium Dawn Mods Collection",
+  "status": "unverified",
+  "description": "From the Steam Workshop collection 3247255968. Ids come from the collection (public, Hearts of Iron IV); not tested in a game.",
+  "source": "https://steamcommunity.com/sharedfiles/filedetails/?id=3247255968",
+  "mods": [
+    {
+      "workshop_id": "2931326939",
+      "name": "[MD] Ammunition"
+    },
+    {
+      "workshop_id": "2928128441",
+      "name": "[MD] Colored Puppets"
+    },
+    {
+      "workshop_id": "2937055871",
+      "name": "[MD] Ebbys Decisions"
+    },
+    {
+      "workshop_id": "2936630213",
+      "name": "[MD] International Sanctions"
+    },
+    {
+      "workshop_id": "2928122527",
+      "name": "[MD] More Intervention Forces"
+    },
+    {
+      "workshop_id": "1690638578",
+      "name": "Alternative Air Base Icons"
+    },
+    {
+      "workshop_id": "2877723086",
+      "name": "[MD] Ebby Tweaks"
+    },
+    {
+      "workshop_id": "2992509090",
+      "name": "Expanded Germany Millennium Dawn"
+    },
+    {
+      "workshop_id": "2794900776",
+      "name": "Expanded Resources for Millennium Dawn"
+    },
+    {
+      "workshop_id": "2404689961",
+      "name": "FPS Map"
+    },
+    {
+      "workshop_id": "2913656097",
+      "name": "MD Economy Decisions, Resource"
+    },
+    {
+      "workshop_id": "2791584554",
+      "name": "MD: investment option"
+    },
+    {
+      "workshop_id": "2858007154",
+      "name": "MD: Quality of Life Impros"
+    },
+    {
+      "workshop_id": "3103022904",
+      "name": "MD: Resource Buildings"
+    },
+    {
+      "workshop_id": "3144819987",
+      "name": "Mercenaries & International Market"
+    },
+    {
+      "workshop_id": "2451505966",
+      "name": "Millenium Dawn +Turkey"
+    },
+    {
+      "workshop_id": "2974541064",
+      "name": "Millenium Dawn Improved Tech trees"
+    },
+    {
+      "workshop_id": "2987379916",
+      "name": "Millennium Dawn: post-Soviet officers and admirals Submod"
+    },
+    {
+      "workshop_id": "2804006894",
+      "name": "Millennium Dawn new companies"
+    },
+    {
+      "workshop_id": "2777392649",
+      "name": "Millennium Dawn: A Modern Day Mod"
+    },
+    {
+      "workshop_id": "2989621493",
+      "name": "Millennium Dawn: Add Industrial Companies"
+    },
+    {
+      "workshop_id": "2668048070",
+      "name": "Modifier Icons"
+    },
+    {
+      "workshop_id": "2919332430",
+      "name": "More Points in Peace Conferences"
+    },
+    {
+      "workshop_id": "846066944",
+      "name": "Player-Led Peace Conferences"
+    },
+    {
+      "workshop_id": "3244248294",
+      "name": "REAL CASUALTIES"
+    },
+    {
+      "workshop_id": "2048998725",
+      "name": "Recall Volunteers"
+    },
+    {
+      "workshop_id": "1690642183",
+      "name": "Rename Factions (with keyboard!)"
+    },
+    {
+      "workshop_id": "1367081844",
+      "name": "State Transfer Tool"
+    },
+    {
+      "workshop_id": "3002701666",
+      "name": "WTF No Limits - Political Power/Command Power/Experience"
+    },
+    {
+      "workshop_id": "947569629",
+      "name": "Coloured Air Force - Standard"
+    },
+    {
+      "workshop_id": "1674336290",
+      "name": "Coloured Ship Icons"
+    },
+    {
+      "workshop_id": "1971294297",
+      "name": "Alternative Naval Base Icons"
+    },
+    {
+      "workshop_id": "2829179259",
+      "name": "Linear XP Gain"
+    },
+    {
+      "workshop_id": "2966389264",
+      "name": "Landlord - Millenium Dawn"
+    },
+    {
+      "workshop_id": "2986014570",
+      "name": "[no update] Millenium Dawn GFX Comrades' Collection"
+    },
+    {
+      "workshop_id": "786868637",
+      "name": "Non Reflective Water"
+    },
+    {
+      "workshop_id": "1673873039",
+      "name": "Coloured Theater Alert Icons"
+    },
+    {
+      "workshop_id": "948496068",
+      "name": "[Abandoned[Maximum Building Slots"
+    },
+    {
+      "workshop_id": "3238896822",
+      "name": "Millennium Dawn: Chaos Mod"
+    },
+    {
+      "workshop_id": "3202903018",
+      "name": "Millennium Dawn: Hungary"
+    },
+    {
+      "workshop_id": "3232617893",
+      "name": "[MD] Recycle IT!"
+    },
+    {
+      "workshop_id": "3212115917",
+      "name": "[MD] Reign Of The North"
+    },
+    {
+      "workshop_id": "3177461454",
+      "name": "Millenium Dawn Estonian Weapons"
+    },
+    {
+      "workshop_id": "2809135215",
+      "name": "Enhanced Diplomacy Actions for Millennium Dawn"
+    },
+    {
+      "workshop_id": "2962960213",
+      "name": "MD: Australia Revamped"
+    },
+    {
+      "workshop_id": "2875293927",
+      "name": "MD: Squadron Size Air Wings"
+    },
+    {
+      "workshop_id": "3090584737",
+      "name": "[MD] Faster Missile Production"
+    },
+    {
+      "workshop_id": "2851016346",
+      "name": "GEO Modern Models Mod for Millennium Dawn"
+    },
+    {
+      "workshop_id": "2906661676",
+      "name": "Millenium Era ChaosAI"
+    },
+    {
+      "workshop_id": "3285391439",
+      "name": "Better MIO for Millennium Dawn: A Modern Day Mod"
+    },
+    {
+      "workshop_id": "3039566698",
+      "name": "*Read Description* MD - Medals For Everyone"
+    },
+    {
+      "workshop_id": "3272517575",
+      "name": "MD Better Icon"
+    },
+    {
+      "workshop_id": "3272529021",
+      "name": "MD US Generals Mega Pack"
+    },
+    {
+      "workshop_id": "3284109133",
+      "name": "MD:Tank icon"
+    },
+    {
+      "workshop_id": "3283548892",
+      "name": "MPU - Map Counters (M) [MD](ver1.15)"
+    },
+    {
+      "workshop_id": "3285407699",
+      "name": "Training to Veteran - Millennium Dawn"
+    },
+    {
+      "workshop_id": "3290174806",
+      "name": "Millenium Dawn: Extended"
+    },
+    {
+      "workshop_id": "3274399620",
+      "name": "MD Cheaper Buildings"
+    },
+    {
+      "workshop_id": "3333265619",
+      "name": "Millennium Dawn: Destroy Your Own Satellite [NO LONGER UPDATE]"
+    },
+    {
+      "workshop_id": "3329563619",
+      "name": "Millennium Dawn: Faction Influence Submod"
+    },
+    {
+      "workshop_id": "3349271387",
+      "name": "Millennium Dawn: More Civilian Factories for Market"
+    },
+    {
+      "workshop_id": "3325393062",
+      "name": "Millennium Dawn: Subject Management Submod"
+    }
+  ]
+}

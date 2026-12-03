@@ -1,0 +1,36 @@
+{
+  "format": "modmanager-preset",
+  "id": "hoi4-beginner-friendly",
+  "game": "hoi4",
+  "name": "Beginner friendly (interface only)",
+  "status": "unverified",
+  "description": "A small, low-risk set for new players: a clearer toolbar, map camera, strategic view and unit counters, plus a speed-up. It does not change the rules or make the AI weaker, so the game is easier to read, not easier to win. All five are from the Better Mechanics collection (public, Hearts of Iron IV); not tested in a game.",
+  "source": "https://steamcommunity.com/sharedfiles/filedetails/?id=2994645469",
+  "mods": [
+    {
+      "workshop_id": "2852740673",
+      "name": "Better Mechanics : Buttons",
+      "note": "A cleaner, more varied toolbar and less cartoony buildings."
+    },
+    {
+      "workshop_id": "3009241301",
+      "name": "Better Mechanics : Camera",
+      "note": "More freedom of movement and zoom for the map camera."
+    },
+    {
+      "workshop_id": "3255803991",
+      "name": "Better Mechanics : Strategic View",
+      "note": "A more compact strategic view that shows more of the map."
+    },
+    {
+      "workshop_id": "3698792578",
+      "name": "Better Mechanics : Unit Counters",
+      "note": "Clearer unit counters on the map."
+    },
+    {
+      "workshop_id": "3009437701",
+      "name": "Better Mechanics : Optimization",
+      "note": "Can speed up the game at high game speeds (less on a slow PC); keeps every country."
+    }
+  ]
+}
