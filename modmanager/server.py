@@ -601,6 +601,16 @@ class GameApp:
                 n += 1
         return n
 
+    def adopt_saved(self, job, answer):
+        """Take a playset's answer saved at an earlier start (its mods have not changed since: see bootworker.playset_fingerprint)."""
+        if job["mods"] != self.mods:
+            return 0
+        ps = job["playsets"][0]
+        if ps["key"][2] != self.scan_gen:
+            return 0
+        self._keep_result(ps["key"], answer)
+        return 1
+
     def compare(self, a, b):
         res = compare.compare_playsets(self.mods, self.store.get(a), self.store.get(b))
         res["summary"] = {}
@@ -2093,6 +2103,9 @@ def boot(hub, say=print, first=None, defer=False):
         return
     say("Getting ready: reading mods and checking every playset for conflicts.")
     pre = _prestart_workers()   # Python starts in them while the mod folders are read here
+    early = None
+    if pre:   # and they list and hash the folders the playsets used last time (see _Fingerprints)
+        early = _Fingerprints(pre, bootworker.load_roots(bootworker.roots_file(hub_cache_file())))
     try:
         apps = {}
         for gid in used:
@@ -2103,10 +2116,17 @@ def boot(hub, say=print, first=None, defer=False):
             say(f"{name}: {len(app.mods)} mods ({time.time() - t:.1f} s)")
             if app.mods:
                 apps[gid] = app
-        check_playsets(hub, apps, say, defer=defer, procs=pre)
+        check_playsets(hub, apps, say, defer=defer, procs=pre, early=early)
     finally:
+        if early is not None:
+            early.join()   # a worker given no playset may still be answering its share of the folders
         _close_workers(pre)   # the ones the pool did not take (none, when it took them all)
     say(f"Ready ({time.time() - t0:.1f} s).")
+
+
+def hub_cache_file():
+    """The parse cache every game shares (GameApp.parse_cache_file), known before any game is read."""
+    return config_dir() / "parse-cache.json.gz"
 
 
 def _prestart_workers():
@@ -2193,7 +2213,7 @@ def full_rescan(hub, say=lambda _t: None):
         hub.full_rescan_lock.release()
 
 
-def check_playsets(hub, apps, say, defer=False, procs=None):
+def check_playsets(hub, apps, say, defer=False, procs=None, early=None):
     """Work out the conflicts of every playset of these games: in worker processes when they can start, else here.
     `defer`: the start-up that wants its window open as soon as the answers are in; closing the workers and saving what was
     read then go on in the background."""
@@ -2201,7 +2221,7 @@ def check_playsets(hub, apps, say, defer=False, procs=None):
         return
     cache_file = next(iter(apps.values())).parse_cache_file()
     scan.load_cache(cache_file, set().union(*(a.cache_keys() for a in apps.values())))   # once: splits the old single cache file per mod
-    done = _run_pool(hub, apps, say, defer=defer, procs=procs) if bootworker.usable() else set()
+    done = _run_pool(hub, apps, say, defer=defer, procs=procs, early=early) if bootworker.usable() else set()
     for gid, app in apps.items():
         name = hub.games[gid].name
         if gid in done:
@@ -2223,11 +2243,12 @@ AFFINITY_LOOKAHEAD = 8   # how many of the biggest waiting playsets a worker may
 LAST_POOL = {}   # what the last start-up pool did (seconds per phase, busy time per worker): read by the activity log and tests
 
 
-def _run_pool(hub, apps, say, meanwhile=None, defer=False, procs=None):
+def _run_pool(hub, apps, say, meanwhile=None, defer=False, procs=None, early=None):
     """Work out the playsets of these games in worker processes: one queue of playsets, the slowest first (by the seconds
     each took last start), and every worker is handed the next one as soon as it has answered, so none sits idle while
     others still have a long line. A worker that dies gives its playset back to the others. `meanwhile()` runs here while the
-    workers work. `procs`: workers started earlier (see boot); the ones taken are removed from that list.
+    workers work. `procs`: workers started earlier (see boot); the ones taken are removed from that list. `early`: the
+    folder hashes those were asked for at once (see _Fingerprints).
     -> the ids of the games whose playsets all came back (the rest are checked by the caller)."""
     from collections import deque
     t0 = time.time()
@@ -2247,7 +2268,6 @@ def _run_pool(hub, apps, say, meanwhile=None, defer=False, procs=None):
         known = {k: float(v) for k, v in known.items()} if isinstance(known, dict) else {}
     except (OSError, ValueError, TypeError):
         known = {}
-    queue, qlock = deque(bootworker.order_tasks(tasks, known)), threading.Lock()
     want = min(bootworker.worker_count(), len(tasks))
     ready = procs if procs is not None else []
     taken, procs = ready[:want], []
@@ -2262,7 +2282,31 @@ def _run_pool(hub, apps, say, meanwhile=None, defer=False, procs=None):
             break
     if not procs:
         return set()
-    say(f"Checking the playsets side by side in {len(procs)} worker processes ...")
+    # Every playset whose mods (their files, sizes and times), base game and checking code are what they were when its answer
+    # was saved takes that answer; only the others are worked out.
+    answers, saved, fps = {gid: {} for gid in apps}, {}, {}
+
+    def load_saved():
+        for gid in apps:
+            saved[gid] = bootworker.load_answers(bootworker.answers_file(cache_file, gid))
+    procs[:], fps, roots = _fingerprint(procs, tasks, load_saved, early)
+    if not procs:
+        return set()
+    reused = set()
+    for t in tasks:
+        fp = fps.get(t["name"])
+        res = saved.get(t["gid"], {}).get(fp) if fp else None
+        if res is not None:
+            with hub.lock:
+                n = apps[t["gid"]].adopt_saved(t["job"], res)
+            if n:
+                answers[t["gid"]][fp] = res
+                reused.add(t["name"])
+    if reused:
+        say(f"{len(reused)} of {len(tasks)} playsets unchanged since they were last checked: their answers are used again.")
+    queue, qlock = deque(bootworker.order_tasks([t for t in tasks if t["name"] not in reused], known)), threading.Lock()
+    if queue:
+        say(f"Checking {len(queue)} playset{'' if len(queue) == 1 else 's'} side by side in {min(len(procs), len(queue))} worker processes ...")
     timings, used_by, failed = {}, {}, set()
     phases, busy = {}, [0.0] * len(procs)
 
@@ -2300,7 +2344,9 @@ def _run_pool(hub, apps, say, meanwhile=None, defer=False, procs=None):
                     bootworker.send(p, task["job"])
                     res = pickle.load(p.stdout)   # our own child process, started with our own code: trusted data
                     with hub.lock:
-                        app.adopt_warm(task["job"], res)
+                        took = app.adopt_warm(task["job"], res)
+                    if took and fps.get(task["name"]):
+                        answers[gid][fps[task["name"]]] = res["results"][0]
                 except BaseException as e:
                     task["tries"] += 1
                     if task["tries"] < 2:
@@ -2341,6 +2387,12 @@ def _run_pool(hub, apps, say, meanwhile=None, defer=False, procs=None):
                 p.wait(5)
             for f in (p.stdout, p.stderr):
                 f.close()
+        roots_path = bootworker.roots_file(cache_file)
+        if set(roots) != set(bootworker.load_roots(roots_path)):
+            bootworker.save_roots(roots_path, roots)
+        for gid, mine in answers.items():
+            if mine.keys() != saved.get(gid, {}).keys():   # only when a playset was worked out again (or is gone)
+                bootworker.save_answers(bootworker.answers_file(cache_file, gid), mine)
         if timings:
             merged = {**known, **{k: round(v, 1) for k, v in timings.items()}}
             if any(abs(known.get(k, -9) - v) > max(0.5, v * 0.5) for k, v in timings.items()):   # only when something moved: no pointless disk write
@@ -2362,11 +2414,101 @@ def _run_pool(hub, apps, say, meanwhile=None, defer=False, procs=None):
     ok = set()
     for gid in {t["gid"] for t in tasks} - left:
         n = len(used_by.get(gid, ()))
-        say(f"{hub.games[gid].name}: ready ({time.time() - t0:.1f} s, in {n} worker process{'' if n == 1 else 'es'})")
+        say(f"{hub.games[gid].name}: ready ({time.time() - t0:.1f} s, " + (f"in {n} worker process{'' if n == 1 else 'es'})" if n else "unchanged)"))
         ok.add(gid)
     for gid in left:
         say(f"{hub.games[gid].name}: a worker process did not finish; checking the rest here instead.")
     return ok
+
+
+class _Fingerprints:
+    """Fingerprint jobs (see bootworker.fingerprints) sent to workers and answered in the background: each worker lists and
+    hashes its share of the folders. Started at the very beginning of boot with the folders of the last start, so this runs
+    while the mod descriptions are still being read; `add` asks for any folder that was not among them."""
+
+    def __init__(self, procs, roots=()):
+        self.procs, self.fps, self.dead, self.asked, self.threads = list(procs), {}, set(), set(), []
+        self.add(roots)
+
+    def add(self, roots):
+        roots = [r for r in dict.fromkeys(roots) if r not in self.asked]
+        live = [p for p in self.procs if p not in self.dead]
+        self.asked.update(roots)
+        for i, p in enumerate(live):
+            chunk = roots[i::len(live)]
+            if chunk:
+                t = threading.Thread(target=self._ask, args=(p, chunk), daemon=True, name=f"boot-fp-{i}")
+                t.start()
+                self.threads.append(t)
+
+    def _ask(self, p, chunk):
+        try:
+            bootworker.send(p, {"kind": "fingerprint", "roots": chunk})
+            res = pickle.load(p.stdout)   # our own child process: trusted data
+            self.fps.update(res["fps"])
+        except BaseException as e:
+            self.dead.add(p)
+            errorlog.write_exception("boot worker", e)
+            try:
+                p.kill()
+            except OSError:
+                pass
+
+    def join(self, timeout=120):
+        """Wait for every answer; a worker that has not answered in `timeout` seconds is killed (its folders get no hash,
+        so their playsets are simply checked)."""
+        deadline = time.time() + timeout
+        for t in self.threads:
+            t.join(max(0.0, deadline - time.time()))
+        if any(t.is_alive() for t in self.threads):
+            for p in self.procs:
+                if p.poll() is None and p not in self.dead:
+                    self.dead.add(p)
+                    p.kill()
+        self.threads = [t for t in self.threads if t.is_alive()]
+
+
+def _needed_roots(tasks):
+    """Every mod folder (and base game) the playsets of these tasks compare, each once."""
+    roots = {}
+    for t in tasks:
+        job, ps = t["job"], t["job"]["playsets"][0]
+        for mid in ps["order"]:
+            m = job["mods"].get(mid)
+            if m and m.get("exists"):
+                roots.setdefault(bootworker.root_key(m), None)
+        if ps["vanilla"]:
+            roots.setdefault((str(ps["vanilla"][0]), tuple(ps["vanilla"][1] or ())), None)
+    return list(roots)
+
+
+def _fingerprint(procs, tasks, meanwhile, early=None):
+    """Hash every mod folder the playsets use (in the workers; `early` holds the ones asked for at the start of boot) and
+    from those each playset; `meanwhile()` runs here as they work. -> (the workers still alive, {task name: playset hash})"""
+    roots = _needed_roots(tasks)
+    fp = early if early is not None else _Fingerprints(procs)
+    fp.procs = list(dict.fromkeys(fp.procs + list(procs)))
+    fp.add(roots)   # the folders not asked for yet (all of them when nothing was started early)
+    meanwhile()
+    fp.join()
+    for p in procs:
+        if p in fp.dead:
+            for f in (p.stdin, p.stdout, p.stderr):
+                try:
+                    f.close()
+                except (OSError, AttributeError):
+                    pass
+            try:
+                p.wait(5)
+            except (OSError, subprocess.TimeoutExpired):
+                pass
+    fps = {}
+    for t in tasks:
+        job, ps = t["job"], t["job"]["playsets"][0]
+        h = bootworker.playset_fingerprint(job["mods"], ps["order"], job["defs"], ps["vanilla"], fp.fps)
+        if h:
+            fps[t["name"]] = h
+    return [p for p in procs if p not in fp.dead], fps, roots
 
 
 def adopts_open_window(mode, environ, app_window):

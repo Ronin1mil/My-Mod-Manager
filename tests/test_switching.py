@@ -1,5 +1,6 @@
 """Switching playsets must be a lookup, not a new scan: conflict answers are kept, a scan nobody waits for any more stops,
 coming back to the window costs nothing when no mod changed, and what was parsed survives a restart."""
+import json
 import os
 import tempfile
 import threading
@@ -228,8 +229,8 @@ class Boot(_Base):
         self.assertEqual(per_game[1], 1)
         self.assertTrue(all(j["playsets"] for _, j in parts), "no empty worker")
         self.assertTrue(2 <= bootworker.worker_count() <= bootworker.MAX_PROCS)
-        for cores, threads, free, want in ((1, 1, 0, 2), (8, 8, 0, 7), (8, 16, 0, 10), (4, 8, 0, 5), (64, 128, 0, 16),
-                                           (16, 16, 8000, 15), (16, 32, 1200, 3), (16, 32, 100, 2)):
+        for cores, threads, free, want in ((1, 1, 0, 2), (8, 8, 0, 8), (8, 16, 0, 8), (4, 8, 0, 4), (6, 12, 0, 6),
+                                           (64, 128, 0, 8), (16, 32, 8000, 8), (16, 32, 1200, 3), (16, 32, 100, 2)):
             with mock.patch.object(bootworker.scan, "physical_cores", return_value=cores), \
                     mock.patch.object(bootworker.os, "cpu_count", return_value=threads), \
                     mock.patch.object(bootworker, "free_memory_mb", return_value=free):
@@ -242,7 +243,7 @@ class Boot(_Base):
                 mock.patch.object(bootworker.scan, "physical_cores", return_value=8), \
                 mock.patch.object(bootworker.os, "cpu_count", return_value=8), \
                 mock.patch.object(bootworker, "free_memory_mb", return_value=0):
-            self.assertEqual(bootworker.worker_count(), 7, "a value that is not a number is ignored")
+            self.assertEqual(bootworker.worker_count(), 8, "a value that is not a number is ignored")
 
     def test_boot_does_nothing_for_a_game_never_used(self):
         from modmanager.server import boot
@@ -258,6 +259,101 @@ class Boot(_Base):
         self.assertIsNone(app.prewarm_lock)
         hub.enable_prewarm()
         self.assertIs(app.prewarm_lock, hub.lock)
+
+
+class SavedAnswers(_Base):
+    """A start where a playset's mods did not change takes the answer saved at the last start; any change to what the check
+    reads (a file changed, added or removed, the load order, the checking code) means it is checked again."""
+
+    def setUp(self):
+        super().setUp()
+        hub = Boot._hub(self)
+        hub.settings.update(last_game="vic3")
+        app = hub.app("vic3")
+        for ps in list(app.store.data["playsets"]):
+            app.store.delete(ps)
+        self.a, self.b = app.store.create("one", self.ids), app.store.create("two", self.ids[:2])   # "two" has no mod C
+
+    def _start(self):
+        """A fresh app start: -> (what it said, the answers of both playsets)"""
+        from modmanager.server import boot
+        hub = Boot._hub(self)
+        hub.settings.update(last_game="vic3")
+        said = []
+        boot(hub, said.append)
+        app = hub.app("vic3")
+        with mock.patch("modmanager.scan.find_conflicts", side_effect=AssertionError("not worked out at start-up")):
+            return "\n".join(said), [app.conflicts_job(p)() for p in (self.a, self.b)]
+
+    def _mod(self, n):
+        return self.user / "mod" / n
+
+    def test_an_unchanged_start_takes_the_saved_answers_and_they_are_the_same(self):
+        said, first = self._start()
+        self.assertIn('playset "one" checked', said)
+        said, again = self._start()
+        self.assertIn("2 of 2 playsets unchanged", said)
+        self.assertNotIn("checked (", said)
+        self.assertEqual(again, first, "an answer read back is the very same as the one worked out")
+        self.assertTrue(any(c["kind"] == "definition" for c in again[0]["conflicts"]))
+
+    def test_a_changed_added_or_removed_file_is_checked_again(self):
+        _, first = self._start()
+        t = self._mod("C") / "common" / "traits" / "t.txt"
+        changes = [
+            ("same size, new time", lambda: (t.write_text(t.read_text().replace("only_C", "only_D")),
+                                             os.utime(t, ns=(t.stat().st_atime_ns, t.stat().st_mtime_ns + 10 ** 9)))),
+            ("added file", lambda: (self._mod("C") / "common" / "traits" / "more.txt").write_text("only_A = { }\n")),
+            ("added file the check does not read", lambda: (self._mod("C") / "gfx").mkdir() or (self._mod("C") / "gfx" / "x.dds").write_text("x")),
+            ("removed file", lambda: (self._mod("C") / "events" / "C.txt").unlink()),
+        ]
+        for what, change in changes:
+            change()
+            said, now = self._start()
+            self.assertIn('playset "one" checked', said, what)
+            self.assertNotIn('playset "two" checked', said, f"{what}: the playset without mod C is unchanged")
+            self.assertIn("1 of 2 playsets unchanged", said, what)
+            self.assertEqual(now[1], first[1], what)
+        keys = {c["path"] for c in now[0]["conflicts"]}
+        self.assertIn("common/traits: only_A", keys, "the added file's clash is in the new answer")
+
+    def test_a_new_load_order_or_other_checking_code_is_checked_again(self):
+        self._start()
+        hub = Boot._hub(self)
+        app = hub.app("vic3")
+        app.store.update(self.b, mods=list(reversed(self.ids[:2])))
+        said, _ = self._start()
+        self.assertIn('playset "two" checked', said)
+        self.assertNotIn('playset "one" checked', said)
+        with mock.patch.object(scan, "_code_stamp", "other code"):
+            said, _ = self._start()
+        self.assertIn('playset "one" checked', said)
+        self.assertIn('playset "two" checked', said)
+
+    def test_a_mod_new_since_the_last_start_is_hashed_too(self):
+        self._start()
+        roots = self.r / "cfg" / "parse-cache" / "fingerprint-folders.json"
+        self.assertEqual(len(json.loads(roots.read_text(encoding="utf-8"))), 3, "the folders hashed are kept for the next start")
+        mkmod(self.user, "D", files={"common/traits/d.txt": "only_A = { }\n"})
+        hub = Boot._hub(self)
+        app = hub.app("vic3")
+        new = [m for m in app.mods if m not in self.ids]
+        app.store.update(self.a, mods=self.ids + new)
+        said, now = self._start()
+        self.assertIn('playset "one" checked', said)
+        self.assertIn("1 of 2 playsets unchanged", said)
+        self.assertIn("common/traits: only_A", {c["path"] for c in now[0]["conflicts"]})
+        self.assertEqual(len(json.loads(roots.read_text(encoding="utf-8"))), 4)
+        said, _ = self._start()
+        self.assertIn("2 of 2 playsets unchanged", said)
+
+    def test_a_damaged_answers_file_is_a_normal_start(self):
+        self._start()
+        for f in (self.r / "cfg" / "parse-cache").glob("answers-*.json.gz"):
+            f.write_bytes(b"not gzip")
+        said, now = self._start()
+        self.assertIn('playset "one" checked', said)
+        self.assertTrue(now[0]["conflicts"])
 
 
 class ParseCache(unittest.TestCase):

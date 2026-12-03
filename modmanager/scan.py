@@ -342,6 +342,46 @@ def list_files(root, only=()):
     return out
 
 
+def fingerprint(listing):
+    """A short hash of everything a conflict check takes from one mod folder: the name of every file, and the size and time
+    of every file it may read (.txt/.yml). Same hash, same answer (see bootworker.playset_fingerprint). Sizes and times come
+    from the folder listing when it gave them (Windows), else from os.stat."""
+    import hashlib
+    parts = []
+    for rel in sorted(listing):
+        if rel.endswith(_PARSED_EXT):
+            p = listing[rel]
+            s = _listed.get(p)
+            if s is None:
+                try:
+                    st = os.stat(p)
+                    s = (st.st_mtime_ns, st.st_size)
+                except OSError:
+                    s = (-1, -1)
+            parts.append(f"{rel}\x00{s[0]}\x00{s[1]}")
+        else:
+            parts.append(rel)
+    return hashlib.blake2b("\n".join(parts).encode("utf-8", "surrogatepass"), digest_size=16).hexdigest()
+
+
+_code_stamp = None
+
+
+def code_stamp():
+    """A hash of this file's code and the cache format: a saved conflict answer made by other code is not used."""
+    global _code_stamp
+    if _code_stamp is None:
+        import hashlib
+        from . import BUILD, __version__
+        h = hashlib.sha1(f"{__version__} {BUILD} {CACHE_FORMAT}".encode("utf-8"))
+        try:
+            h.update(__loader__.get_data(__file__))   # works from the source folder and from inside the .pyzw
+        except Exception:
+            pass
+        _code_stamp = h.hexdigest()
+    return _code_stamp
+
+
 _TOKEN = re.compile(r'#[^\n]*|("[^"]*"|[{}]|[^\s{}="#]+|=)')
 
 

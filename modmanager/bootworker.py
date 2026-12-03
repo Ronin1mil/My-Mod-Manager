@@ -44,6 +44,107 @@ def run(job, say=lambda _t: None, state=None):
             "seconds": seconds, "phases": scan.take_phases()}
 
 
+def fingerprints(job, state):
+    """A "fingerprint" job: list these mod folders (kept for the playsets this worker is given next) and hash each one.
+    -> {"fps": {(root, only): hash}, "seconds"}"""
+    t = time.time()
+    files = state["files"]
+    todo = [tuple(k) for k in job["roots"] if tuple(k) not in files]
+    for k, listing in zip(todo, scan._adaptive_map(lambda k: scan.list_files(k[0], k[1]), todo, 0.004)):
+        files[k] = listing
+    return {"fps": {tuple(k): scan.fingerprint(files[tuple(k)]) for k in job["roots"]}, "seconds": [time.time() - t]}
+
+
+def playset_fingerprint(mods, order, defs, vanilla, root_fps):
+    """One hash for everything a playset's conflict answer depends on: the checking code, the script folders, the base game
+    and, in load order, each mod's id, folder, settings and files (`root_fps` from `fingerprints`). None when a folder's
+    hash is missing (then the playset is simply checked)."""
+    import hashlib
+    import json
+    rows = []
+    for mid in order:
+        m = mods.get(mid)
+        if not m:
+            rows.append([mid, None])
+            continue
+        fp = None
+        if m.get("exists"):
+            fp = root_fps.get(root_key(m))
+            if fp is None:
+                return None
+        rows.append([mid, str(m.get("root")), list(m.get("only", ())), list(m.get("replace_path", ())), bool(m.get("exists")), fp])
+    van = None
+    if vanilla:
+        van = root_fps.get((str(vanilla[0]), tuple(vanilla[1] or ())))
+        if van is None:
+            return None
+        van = [str(vanilla[0]), list(vanilla[1] or ()), van]
+    doc = json.dumps([scan.code_stamp(), list(defs), van, rows], separators=(",", ":"), default=str)
+    return hashlib.sha1(doc.encode("utf-8", "surrogatepass")).hexdigest()
+
+
+def answers_file(cache_file, gid):
+    """Where a game's conflict answers of the last start are kept, by playset hash (in the parse-cache folder: safe to delete)."""
+    return Path(str(cache_file)).with_name("parse-cache") / f"answers-{gid}.json.gz"
+
+
+def load_answers(path):
+    """{playset hash: answer} saved by this very code ({} when missing, damaged or made by another version)."""
+    import gzip
+    import json
+    try:
+        with gzip.open(path, "rt", encoding="utf-8") as f:
+            doc = json.load(f)
+        if isinstance(doc, dict) and doc.get("stamp") == scan.code_stamp() and isinstance(doc.get("answers"), dict):
+            return doc["answers"]
+    except (OSError, ValueError, EOFError, TypeError):
+        pass
+    return {}
+
+
+def save_answers(path, answers):
+    import gzip
+    import json
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_name(path.name + ".tmp")
+        with gzip.open(tmp, "wt", encoding="utf-8", compresslevel=1) as f:
+            json.dump({"stamp": scan.code_stamp(), "answers": answers}, f, separators=(",", ":"))
+        os.replace(tmp, path)
+    except OSError:
+        pass
+
+
+def roots_file(cache_file):
+    """The mod folders the last start hashed: the next start hands them to the workers before it has read the mods."""
+    return Path(str(cache_file)).with_name("parse-cache") / "fingerprint-folders.json"
+
+
+def load_roots(path):
+    import json
+    try:
+        doc = json.loads(Path(path).read_text(encoding="utf-8"))
+        return [(str(r), tuple(str(x) for x in o)) for r, o in doc]
+    except (OSError, ValueError, TypeError):
+        return []
+
+
+def save_roots(path, roots):
+    import json
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_name(path.name + ".tmp")
+        tmp.write_text(json.dumps([[str(r), list(o)] for r, o in roots], separators=(",", ":")), encoding="utf-8")
+        os.replace(tmp, path)
+    except OSError:
+        pass
+
+
+def root_key(m):
+    """The listing key of a mod, as find_conflicts files it."""
+    return (m["root"], tuple(m.get("only", ())))
+
+
 def main():
     """Answer jobs one after another until the app closes our input (the cache is read once, not once per job)."""
     def say(text):
@@ -56,7 +157,7 @@ def main():
             job = pickle.load(sys.stdin.buffer)
         except EOFError:
             break
-        answer = run(job, say, state)
+        answer = fingerprints(job, state) if job.get("kind") == "fingerprint" else run(job, say, state)
         pickle.dump(answer, sys.stdout.buffer, protocol=pickle.HIGHEST_PROTOCOL)
         sys.stdout.buffer.flush()
     # Leave now: a normal exit would free the millions of cached keys one by one (seconds, with the app waiting for it).
@@ -65,7 +166,8 @@ def main():
     os._exit(0)
 
 
-MAX_PROCS = 16   # beyond this each extra process mostly adds start-up cost and memory
+MAX_PROCS = 16   # beyond this each extra process mostly adds start-up cost and memory (the most MODMANAGER_BOOT_WORKERS sets)
+MAX_AUTO = 8     # the most chosen by itself: more made the PC sluggish for a few tenths of a second gained
 MB_PER_PROC = 400   # what one worker may take (Python itself plus the parse cache and one playset's files)
 
 
@@ -91,10 +193,10 @@ def free_memory_mb():
 
 
 def worker_count():
-    """How many workers at once: a quarter more than the real cores when the PC has hyper-threads (each core then runs two),
-    else every real core but one; at least 2, at most MAX_PROCS, and no more than the free memory allows. `split` never
-    makes more workers than there are playsets. Measured on an 8-core / 16-thread Ryzen, 4 games, 76 playsets, median of
-    3 starts: 1 worker 16.1 s, 4: 6.3 s, 7: 4.8 s, 8: 4.4 s, 10: 4.1 s, and 11 to 16 no faster (3.8-4.3 s, only more load).
+    """How many workers at once: one per real core (hyper-threads are not counted), at most MAX_AUTO, at least 2, and no
+    more than the free memory allows. `split` never makes more workers than there are playsets. Measured on an
+    8-core / 16-thread Ryzen, 4 games, 76 playsets, median of 3 starts: 1 worker 16.1 s, 4: 6.3 s, 7: 4.8 s, 8: 4.4 s,
+    10: 4.1 s, 11 to 16 no faster; past the real cores the gain is a few tenths of a second and the PC gets sluggish.
     MODMANAGER_BOOT_WORKERS=<n> sets the number (1 to MAX_PROCS) and skips the memory check: for timing it."""
     try:
         forced = int(os.environ.get("MODMANAGER_BOOT_WORKERS", ""))
@@ -102,9 +204,7 @@ def worker_count():
         forced = 0
     if forced > 0:
         return min(MAX_PROCS, forced)
-    cores = scan.physical_cores()
-    n = cores + cores // 4 if (os.cpu_count() or cores) > cores else cores - 1
-    n = max(2, min(MAX_PROCS, n))
+    n = max(2, min(MAX_AUTO, scan.physical_cores()))
     mem = free_memory_mb()
     if mem:
         n = min(n, max(2, mem // MB_PER_PROC))
