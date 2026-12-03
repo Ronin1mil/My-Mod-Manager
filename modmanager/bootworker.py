@@ -91,10 +91,20 @@ def free_memory_mb():
 
 
 def worker_count():
-    """How many workers at once: every real core but one (the app and the browser keep that one; hyper-threads are not counted), at least 2, at most
-    MAX_PROCS, and no more than the free memory allows. `split` never makes more workers than there are playsets.
-    (On an 8-core Ryzen with 33 playsets in 3 games: 1 process per game 26 s, 5-7 processes ~18 s.)"""
-    n = max(2, min(MAX_PROCS, scan.physical_cores() - 1))
+    """How many workers at once: a quarter more than the real cores when the PC has hyper-threads (each core then runs two),
+    else every real core but one; at least 2, at most MAX_PROCS, and no more than the free memory allows. `split` never
+    makes more workers than there are playsets. Measured on an 8-core / 16-thread Ryzen, 4 games, 76 playsets, median of
+    3 starts: 1 worker 16.1 s, 4: 6.3 s, 7: 4.8 s, 8: 4.4 s, 10: 4.1 s, and 11 to 16 no faster (3.8-4.3 s, only more load).
+    MODMANAGER_BOOT_WORKERS=<n> sets the number (1 to MAX_PROCS) and skips the memory check: for timing it."""
+    try:
+        forced = int(os.environ.get("MODMANAGER_BOOT_WORKERS", ""))
+    except ValueError:
+        forced = 0
+    if forced > 0:
+        return min(MAX_PROCS, forced)
+    cores = scan.physical_cores()
+    n = cores + cores // 4 if (os.cpu_count() or cores) > cores else cores - 1
+    n = max(2, min(MAX_PROCS, n))
     mem = free_memory_mb()
     if mem:
         n = min(n, max(2, mem // MB_PER_PROC))
