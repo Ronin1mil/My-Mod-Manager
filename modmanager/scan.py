@@ -295,6 +295,15 @@ def _info(mid, desc, root, source, remote_id):
     }
 
 
+# Size and time of the files a listing found, as the directory listing gave them (Windows hands them over with the listing,
+# so the check for changed files needs no os.stat per file). Only for the files a scan may parse. They count as checked at
+# listing time, the same rule as `trusted`: the app reads the folders again (and so lists them again) to see changes.
+_FREE_STAT = os.name == "nt"
+_PARSED_EXT = (".txt", ".yml")
+_listed = {}
+MAX_LISTED = 1_500_000
+
+
 def list_files(root, only=()):
     """Regular files of a mod as {posix relative path: absolute path string}. Symlinks are never followed, so a
     mod cannot make the scanner read outside its own folder or loop forever. `only` limits the walk to
@@ -302,6 +311,8 @@ def list_files(root, only=()):
     what made big mod lists slow on Windows."""
     out = {}
     root = str(root)
+    if len(_listed) > MAX_LISTED:
+        _listed.clear()   # only a shortcut: a file missing here is looked at with os.stat
 
     def walk(path, rel, top):
         try:
@@ -320,7 +331,10 @@ def list_files(root, only=()):
                 elif e.is_file(follow_symlinks=False):
                     if top and (only or name.lower() in SKIP_ROOT_FILES):
                         continue  # files directly in the root are not base content / are metadata
-                    out[rel + name] = e.path
+                    out[rel + name] = p = e.path
+                    if _FREE_STAT and name.endswith(_PARSED_EXT):
+                        st = e.stat(follow_symlinks=False)   # from the directory listing itself: no system call on Windows
+                        _listed[p] = (st.st_mtime_ns, st.st_size)
             except OSError:
                 continue
 
@@ -369,6 +383,12 @@ def loc_keys(text):
         if m and lang:
             out.append((lang, m.group(1)))
     return out
+
+
+def loc_flat(text):
+    """The same keys as loc_keys, as ONE string with a 'lang:key' per line. Millions of keys are kept (and read back from the
+    cache) as a few thousand strings instead of millions of tuples, and compared with C-level set operations."""
+    return "\n".join([f"{lang}:{k}" for lang, k in loc_keys(text)])
 
 
 def physical_cores():
@@ -441,7 +461,7 @@ class ScanCancelled(Exception):
 _parse_cache = {}   # (path, parser name) -> (mtime_ns, size, keys: a frozenset when parsed here, a list when read from the file)
 _new_entries = 0    # parses done since the cache was last saved
 _fresh = set()      # keys parsed (new or changed) in this process: what a start-up worker hands back to the app
-CACHE_FORMAT = 2
+CACHE_FORMAT = 3   # 3: localization keys are one string per file (loc_flat); 2 had a list of [lang, key] (loc_keys)
 MAX_CACHE = 300_000
 
 # What was parsed is kept on disk in one small file per mod folder (<cache folder>/<hash>.json.gz), not in one big file: the
@@ -494,7 +514,8 @@ def _cached(path, fn, trusted=None):
     if hit is None or hit[0] != st.st_mtime_ns or hit[1] != st.st_size:
         if len(_parse_cache) > MAX_CACHE:
             _clear_cache()
-        hit = _parse_cache[key] = (st.st_mtime_ns, st.st_size, frozenset(fn(_read(path))))
+        val = fn(_read(path))
+        hit = _parse_cache[key] = (st.st_mtime_ns, st.st_size, val if type(val) is str else frozenset(val))
         _new_entries += 1
         _fresh.add(key)
         _mark_new(key)
@@ -562,7 +583,7 @@ def ensure_loaded(skeys):
             try:
                 for p, name, mtime, size, keys in _read_shard(skey):
                     ck = (p, name)
-                    if name in ("top_level_keys", "loc_keys") and ck not in _parse_cache:
+                    if name in ("top_level_keys", "loc_flat") and ck not in _parse_cache:
                         _parse_cache[ck] = (mtime, size, keys)   # as read (lists): only ever iterated, so no copy into tuples
                         _register(ck, skey)
                         n += 1
@@ -596,7 +617,7 @@ def save_cache(path=None):
         for skey in dirty:
             memo = _row_memo.get(skey)
             current = {r[4] for r in memo[2] if r[4]} if memo else None   # files the mod still has: gone ones are dropped
-            rows = [[p, name, v[0], v[1], list(v[2])] for (p, name) in _shard_members.get(skey, ())
+            rows = [[p, name, v[0], v[1], v[2] if type(v[2]) is str else list(v[2])] for (p, name) in _shard_members.get(skey, ())
                     if (current is None or (p, name) in current) and (v := _parse_cache.get((p, name))) is not None]
             try:
                 _write_shard(skey, rows)
@@ -614,7 +635,46 @@ def load_cache(path, migrate_keys=None):
     _cache_dir = path.parent / "parse-cache"
     if migrate_keys is not None and path.is_file():
         _migrate(path, migrate_keys)
+    if migrate_keys is not None:
+        _upgrade_shards()
     return 0
+
+
+def _upgrade_shards():
+    """Shard files written by format 2 (a [lang, key] list per localization file) become format 3 once (only the app does
+    this, before any worker reads them); a marker file says it is done, so later starts do not look."""
+    import gzip
+    marker = _cache_dir / "format"
+    try:
+        if marker.read_text(encoding="utf-8") == str(CACHE_FORMAT):
+            return
+    except OSError:
+        pass
+    if not _cache_dir.is_dir():
+        return
+    with _save_lock:
+        for f in _cache_dir.glob("*.json.gz"):
+            try:
+                with gzip.open(f, "rt", encoding="utf-8") as fh:
+                    doc = json.load(fh)
+                if not isinstance(doc, dict) or doc.get("format") != 2:
+                    continue
+                rows = []
+                for p, name, mtime, size, keys in doc["entries"]:
+                    if name == "loc_keys":
+                        name, keys = "loc_flat", "\n".join([f"{a}:{b}" for a, b in keys])
+                    rows.append([p, name, mtime, size, keys])
+                skey = (doc["key"][0], tuple(doc["key"][1]))
+                _write_shard(skey, rows)
+            except (OSError, ValueError, KeyError, TypeError, EOFError):
+                try:
+                    f.unlink()   # unreadable: parsed again when needed
+                except OSError:
+                    pass
+        try:
+            marker.write_text(str(CACHE_FORMAT), encoding="utf-8")
+        except OSError:
+            pass
 
 
 def _migrate(path, keys):
@@ -668,8 +728,11 @@ def _probe_many(items):
     out = []
     for path, fn in items:
         try:
-            st = os.stat(path)
             hit = _parse_cache.get((path, fn.__name__))
+            if hit is not None and _listed.get(path) == (hit[0], hit[1]):
+                out.append(True)   # unchanged by what the folder listing said: no system call
+                continue
+            st = os.stat(path)
             if hit is not None and hit[0] == st.st_mtime_ns and hit[1] == st.st_size:
                 out.append(True)
                 continue
@@ -699,7 +762,8 @@ def prefetch(todo, trusted=None, progress=None, should_stop=None):
             elif r:
                 if len(_parse_cache) > MAX_CACHE:
                     _clear_cache()
-                _parse_cache[key] = (r[0], r[1], frozenset(fn(r[2])))
+                val = fn(r[2])
+                _parse_cache[key] = (r[0], r[1], val if type(val) is str else frozenset(val))
                 _new_entries += 1
                 _fresh.add(key)
                 _mark_new(key)
@@ -785,7 +849,7 @@ def _entry(key, listing, def_dirs):
         if cat:
             rows.append((rel, p, cat, 1, (p, "top_level_keys")))
         elif rel.endswith(".yml") and "localization" in rel.split("/")[:2] and "/replace/" not in rel:
-            rows.append((rel, p, None, 2, (p, "loc_keys")))
+            rows.append((rel, p, None, 2, (p, "loc_flat")))
         else:
             rows.append((rel, p, None, 0, None))
     counts = {}
@@ -868,7 +932,7 @@ def find_conflicts(mods, order, files_cache=None, def_dirs=DEFAULT_DEF_DIRS, van
         m = mods.get(mid)
         if m and m["exists"] and mid != VANILLA:
             k = (m["root"], tuple(m.get("only", ())))
-            todo += [(r[1], top_level_keys if r[3] == 1 else loc_keys) for r in _entry(k, cache[k], def_dirs)[1] if r[3]]
+            todo += [(r[1], top_level_keys if r[3] == 1 else loc_flat) for r in _entry(k, cache[k], def_dirs)[1] if r[3]]
     prefetch(todo, trusted, progress, should_stop)
     lap("check files for changes")
     if progress:
@@ -939,16 +1003,22 @@ def find_conflicts(mods, order, files_cache=None, def_dirs=DEFAULT_DEF_DIRS, van
                             prev.append((mid, rel, mode))
             elif kind == 2:
                 hit = pget(ckey)
-                for lang, k in (hit[2] if hit is not None and trusted is not None and ckey in trusted else parse(p, loc_keys)):
-                    kk = (lang, k)
-                    prev = seen_loc.get(kk)
-                    if prev is None:
-                        seen_loc[kk] = (mid, rel)
-                    elif type(prev) is tuple:
-                        seen_loc[kk] = [prev, (mid, rel)]
-                        shared_loc.append(kk)
+                s = hit[2] if hit is not None and trusted is not None and ckey in trusted else parse(p, loc_flat)
+                if s:   # one string, a 'lang:key' per line
+                    ks = s.split("\n")
+                    me = (mid, rel)
+                    if seen_loc.keys().isdisjoint(ks):   # the usual case: nothing here is known yet; all in C
+                        seen_loc.update(dict.fromkeys(ks, me))
                     else:
-                        prev.append((mid, rel))
+                        for kk in set(ks):
+                            prev = seen_loc.get(kk)
+                            if prev is None:
+                                seen_loc[kk] = me
+                            elif type(prev) is tuple:
+                                seen_loc[kk] = [prev, me]
+                                shared_loc.append(kk)
+                            else:
+                                prev.append(me)
     if van_files:
         prefetch([(p, top_level_keys) for rel, p in van_files.items() if rel.endswith(".txt") and category(rel) in wanted],
                  trusted, progress, should_stop)
@@ -989,8 +1059,9 @@ def find_conflicts(mods, order, files_cache=None, def_dirs=DEFAULT_DEF_DIRS, van
         ordered = sorted(set(ids), key=pos.__getitem__)
         out.append({"kind": "patch", "severity": "info", "path": f"{cat}: {k}", "mods": ordered,
                     "winner": ordered[-1]})
-    for (lang, k) in sorted(shared_loc):
-        entries = seen_loc[(lang, k)]
+    for kk in sorted(shared_loc):
+        entries = seen_loc[kk]
+        lang, k = kk.split(":", 1)
         ids = {i for i, _ in entries}
         rels = {r for _, r in entries}
         if len(ids) > 1 and len(rels) > 1 and len(rels) == len(entries):  # every file counted once

@@ -17,7 +17,7 @@ There is no exe because Smart App Control blocks unsigned programs, so releases 
 
 **Start it from the desktop or from Steam.** The first start asks once whether to put a Ronin Mod Manager icon on the desktop. Settings → App & updates can also make it later, and has **Add to Steam** (Steam must be closed), which lists the app in your Steam library as a non-Steam game. Windows only.
 
-**From source** (any OS, also for development): `git clone`, or **Code → Download ZIP** and unzip. Then `python -m modmanager`, or double-click `Start Ronin Mod Manager.bat` (Windows) / `.command` (macOS/Linux).
+**From source** (any OS, also for development): `git clone`, or **Code → Download ZIP** and unzip. Then `python -m modmanager`, or double-click `Start Ronin Mod Manager.bat` (Windows) / `.command` (macOS/Linux). `Start Ronin Mod Manager (quick start).bat` opens the window at once and checks the playsets afterwards; `Start Ronin Mod Manager (performance log).bat` also writes how long each step took.
 
 ## Use it in six steps
 1. **Pick the game** in the sidebar (each game has its own playsets, library, backups and colours).

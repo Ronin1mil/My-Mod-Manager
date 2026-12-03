@@ -363,6 +363,63 @@ class ParseCache(unittest.TestCase):
         self.assertEqual(scan.ensure_loaded([self.k1, self.k2]), 2, "what belongs to a mod in use is kept, the rest dropped")
         self.assertEqual(scan._parse_cache[(str(self.g), "top_level_keys")][:2], (3, 4))
 
+    def test_localization_is_kept_as_one_string_with_the_same_keys(self):
+        text = 'l_english:\n a:0 "x"\n b: "y"\nl_french:\n a:0 "z"\n'
+        self.assertEqual(scan.loc_flat(text).split("\n"), [f"{lang}:{k}" for lang, k in scan.loc_keys(text)])
+        self.assertEqual(scan.loc_flat(""), "")
+        empty = self.r / "mod1" / "e_l_english.yml"
+        empty.write_text("")
+        self.assertEqual(scan._cached(str(empty), scan.loc_flat), "")
+
+    def test_an_older_cache_folder_is_upgraded_once_and_marked(self):
+        import gzip
+        import json
+        row = [str(self.f), "loc_keys", 1, 2, [["l_english", "k1"], ["l_english", "k2"]]]
+        scan._cache_dir.mkdir(parents=True, exist_ok=True)
+        with gzip.open(scan._shard_file(self.k1), "wt", encoding="utf-8") as f:
+            json.dump({"format": 2, "key": [self.k1[0], []], "entries": [row]}, f)
+        self._restart()
+        scan.load_cache(self.cache, {self.k1})
+        self.assertEqual((scan._cache_dir / "format").read_text(encoding="utf-8"), str(scan.CACHE_FORMAT))
+        self.assertEqual(scan.ensure_loaded([self.k1]), 1)
+        self.assertEqual(scan._parse_cache[(str(self.f), "loc_flat")], (1, 2, "l_english:k1\nl_english:k2"))
+        before = scan._shard_file(self.k1).stat().st_mtime_ns
+        with mock.patch("modmanager.scan._write_shard", side_effect=AssertionError("upgraded twice")):
+            scan.load_cache(self.cache, {self.k1})
+        self.assertEqual(scan._shard_file(self.k1).stat().st_mtime_ns, before)
+
+    def test_the_check_for_changes_uses_what_the_folder_listing_said(self):
+        self.addCleanup(scan._listed.clear)
+        with mock.patch("modmanager.scan._FREE_STAT", True):
+            scan.list_files(self.r / "mod1")
+        self.assertIn(str(self.f), scan._listed)
+        scan._cached(str(self.f), scan.top_level_keys)
+        with mock.patch("os.stat", side_effect=AssertionError("stat-ed again")):
+            scan.prefetch([(str(self.f), scan.top_level_keys)], trusted=set())
+        self.f.write_text("changed = { }\n# longer than before\n")   # changed after the listing: the listing is out of date
+        scan._listed[str(self.f)] = (1, 1)
+        scan.prefetch([(str(self.f), scan.top_level_keys)], trusted=set())
+        self.assertEqual({k for k, _ in scan._parse_cache[(str(self.f), "top_level_keys")][2]}, {"changed"})
+
+    def test_a_localization_clash_is_still_found_from_the_saved_cache(self):
+        files = {1: 'l_english:\n k1:0 "a"\n only1:0 "a"\n', 2: 'l_english:\n k1:0 "b"\n only2:0 "b"\n'}
+        mods = {}
+        for i, txt in files.items():
+            p = self.r / f"m{i}" / "localization" / "english" / f"m{i}_l_english.yml"
+            p.parent.mkdir(parents=True)
+            p.write_text(txt, encoding="utf-8")
+            mods[f"m{i}"] = {"exists": True, "root": str(self.r / f"m{i}"), "replace_path": []}
+
+        def loc_paths():
+            return sorted(c["path"] for c in scan.find_conflicts(mods, ["m1", "m2"], trusted=set())
+                          if c["kind"] == "localization")
+        first = loc_paths()
+        self.assertEqual(first, ["l_english: k1"])
+        scan.save_cache()
+        self._restart()
+        with mock.patch("modmanager.scan._read", side_effect=AssertionError("read the file again")):
+            self.assertEqual(loc_paths(), first)
+
 
 if __name__ == "__main__":
     unittest.main()

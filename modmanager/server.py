@@ -2092,17 +2092,59 @@ def boot(hub, say=print, first=None, defer=False):
     if not used:
         return
     say("Getting ready: reading mods and checking every playset for conflicts.")
-    apps = {}
-    for gid in used:
-        name = hub.games[gid].name
-        t = time.time()
-        say(f"{name}: reading mods ...")
-        app = hub.app(gid)
-        say(f"{name}: {len(app.mods)} mods ({time.time() - t:.1f} s)")
-        if app.mods:
-            apps[gid] = app
-    check_playsets(hub, apps, say, defer=defer)
+    pre = _prestart_workers()   # Python starts in them while the mod folders are read here
+    try:
+        apps = {}
+        for gid in used:
+            name = hub.games[gid].name
+            t = time.time()
+            say(f"{name}: reading mods ...")
+            app = hub.app(gid)
+            say(f"{name}: {len(app.mods)} mods ({time.time() - t:.1f} s)")
+            if app.mods:
+                apps[gid] = app
+        check_playsets(hub, apps, say, defer=defer, procs=pre)
+    finally:
+        _close_workers(pre)   # the ones the pool did not take (none, when it took them all)
     say(f"Ready ({time.time() - t0:.1f} s).")
+
+
+def _prestart_workers():
+    """The start-up workers, started before anything else so their Python is loaded by the time there is work.
+    -> a list the pool takes them out of ([] when workers cannot be used here)."""
+    procs = []
+    if not bootworker.usable():
+        return procs
+    for _ in range(bootworker.worker_count()):
+        try:
+            procs.append(bootworker.start())
+        except Exception as e:
+            errorlog.write_exception("boot worker", e)
+            break
+    return procs
+
+
+def _close_workers(procs):
+    """Workers that got no work: closing their input ends them; they are waited for in the background."""
+    for p in procs:
+        try:
+            p.stdin.close()
+        except OSError:
+            pass
+    if procs:
+        def reap(left=list(procs)):
+            for p in left:
+                try:
+                    p.wait(10)
+                except subprocess.TimeoutExpired:
+                    p.kill()
+                for f in (p.stdout, p.stderr):
+                    try:
+                        f.close()
+                    except OSError:
+                        pass
+        threading.Thread(target=reap, daemon=True, name="boot-unused-workers").start()
+    procs.clear()
 
 
 def used_games(hub, first=None):
@@ -2151,7 +2193,7 @@ def full_rescan(hub, say=lambda _t: None):
         hub.full_rescan_lock.release()
 
 
-def check_playsets(hub, apps, say, defer=False):
+def check_playsets(hub, apps, say, defer=False, procs=None):
     """Work out the conflicts of every playset of these games: in worker processes when they can start, else here.
     `defer`: the start-up that wants its window open as soon as the answers are in; closing the workers and saving what was
     read then go on in the background."""
@@ -2159,7 +2201,7 @@ def check_playsets(hub, apps, say, defer=False):
         return
     cache_file = next(iter(apps.values())).parse_cache_file()
     scan.load_cache(cache_file, set().union(*(a.cache_keys() for a in apps.values())))   # once: splits the old single cache file per mod
-    done = _run_pool(hub, apps, say, defer=defer) if bootworker.usable() else set()
+    done = _run_pool(hub, apps, say, defer=defer, procs=procs) if bootworker.usable() else set()
     for gid, app in apps.items():
         name = hub.games[gid].name
         if gid in done:
@@ -2181,11 +2223,12 @@ AFFINITY_LOOKAHEAD = 8   # how many of the biggest waiting playsets a worker may
 LAST_POOL = {}   # what the last start-up pool did (seconds per phase, busy time per worker): read by the activity log and tests
 
 
-def _run_pool(hub, apps, say, meanwhile=None, defer=False):
+def _run_pool(hub, apps, say, meanwhile=None, defer=False, procs=None):
     """Work out the playsets of these games in worker processes: one queue of playsets, the slowest first (by the seconds
     each took last start), and every worker is handed the next one as soon as it has answered, so none sits idle while
     others still have a long line. A worker that dies gives its playset back to the others. `meanwhile()` runs here while the
-    workers work. -> the ids of the games whose playsets all came back (the rest are checked by the caller)."""
+    workers work. `procs`: workers started earlier (see boot); the ones taken are removed from that list.
+    -> the ids of the games whose playsets all came back (the rest are checked by the caller)."""
     from collections import deque
     t0 = time.time()
     tasks = []
@@ -2205,8 +2248,13 @@ def _run_pool(hub, apps, say, meanwhile=None, defer=False):
     except (OSError, ValueError, TypeError):
         known = {}
     queue, qlock = deque(bootworker.order_tasks(tasks, known)), threading.Lock()
-    procs = []
-    for _ in range(min(bootworker.worker_count(), len(tasks))):
+    want = min(bootworker.worker_count(), len(tasks))
+    ready = procs if procs is not None else []
+    taken, procs = ready[:want], []
+    del ready[:want]
+    for p in taken:
+        (procs if p.poll() is None else ready).append(p)   # one that already ended goes back, for the caller to close
+    while len(procs) < want:
         try:
             procs.append(bootworker.start())
         except Exception as e:
