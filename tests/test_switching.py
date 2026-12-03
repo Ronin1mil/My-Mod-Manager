@@ -73,17 +73,17 @@ class Switching(_Base):
         self.assertNotIn("local:C", clash(self.app.conflicts_job(self.p1)())["mods"])
 
     def test_a_newer_request_stops_the_older_scan(self):
-        real = scan._cached
+        real = scan.prefetch
         seen = threading.Event()
         gate = threading.Event()
 
-        def slow(path, fn, trusted=None):
+        def slow(*a, **k):
             seen.set()
             gate.wait(5)
-            return real(path, fn, trusted)
+            return real(*a, **k)
 
         out = {}
-        with mock.patch("modmanager.scan._cached", slow):
+        with mock.patch("modmanager.scan.prefetch", slow):
             old = self.app.conflicts_job(self.p1)
             t = threading.Thread(target=lambda: out.update(old=old()))
             t.start()
@@ -115,7 +115,7 @@ class Switching(_Base):
         with mock.patch("modmanager.scan.find_conflicts", side_effect=AssertionError("scanned again")):
             self.app.conflicts_job(self.p1)()
             self.app.conflicts_job(self.p2)()
-        self.assertTrue(self.app.parse_cache_file().is_file())
+        self.assertTrue(list((self.app.parse_cache_file().parent / "parse-cache").glob("*.json.gz")))
 
     def test_no_background_work_unless_a_hub_asks_for_it(self):
         self.app.start_prewarm()
@@ -157,7 +157,7 @@ class Boot(_Base):
         with mock.patch("modmanager.scan.find_conflicts", side_effect=AssertionError("scanned again")):
             app.conflicts_job(a)()
             app.conflicts_job(b)()
-        self.assertTrue(app.parse_cache_file().is_file(), "what was read is saved for the next start")
+        self.assertTrue(list((app.parse_cache_file().parent / "parse-cache").glob("*.json.gz")), "what was read is saved for the next start")
 
     def _two_playsets(self, hub):
         hub.settings.update(last_game="vic3")
@@ -229,7 +229,7 @@ class Boot(_Base):
         self.assertTrue(all(j["playsets"] for _, j in parts), "no empty worker")
         self.assertTrue(2 <= bootworker.worker_count() <= bootworker.MAX_PROCS)
         for cores, free, want in ((1, 0, 2), (8, 0, 7), (64, 0, 16), (16, 8000, 15), (16, 1200, 3), (16, 100, 2)):
-            with mock.patch.object(bootworker.os, "cpu_count", return_value=cores), \
+            with mock.patch.object(bootworker.scan, "physical_cores", return_value=cores), \
                     mock.patch.object(bootworker, "free_memory_mb", return_value=free):
                 self.assertEqual(bootworker.worker_count(), want, (cores, free))
 
@@ -250,33 +250,81 @@ class Boot(_Base):
 
 
 class ParseCache(unittest.TestCase):
+    NAMES = ("_parse_cache", "_shard_loaded", "_shard_members", "_root_of", "_dirty_shards")
+
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.r = Path(self.tmp.name)
         self.addCleanup(self.tmp.cleanup)
-        saved = dict(scan._parse_cache), set(scan._loaded)
-        self.addCleanup(lambda: (scan._parse_cache.clear(), scan._parse_cache.update(saved[0]), scan._loaded.clear(), scan._loaded.update(saved[1])))
-        scan._parse_cache.clear()
-        scan._loaded.clear()
-        self.f = self.r / "a.txt"
+        saved = {n: (getattr(scan, n).copy()) for n in self.NAMES}
+        saved["_shard_members"] = {k: set(v) for k, v in scan._shard_members.items()}
+        old_dir = scan._cache_dir
+
+        def restore():
+            for n, v in saved.items():
+                cur = getattr(scan, n)
+                cur.clear()
+                cur.update(v)
+            scan._cache_dir = old_dir
+        self.addCleanup(restore)
+        for n in self.NAMES:
+            getattr(scan, n).clear()
+        self.cache = self.r / "c.gz"   # where an older version kept its single file; the new files go in a folder next to it
+        scan.load_cache(self.cache)
+        (self.r / "mod1").mkdir()
+        (self.r / "mod2").mkdir()
+        self.k1, self.k2 = scan.shard_key(self.r / "mod1"), scan.shard_key(self.r / "mod2")
+        self.f = self.r / "mod1" / "a.txt"
         self.f.write_text("k = { }\nREPLACE:r = { }\n")
+        self.g = self.r / "mod2" / "b.txt"
+        self.g.write_text("x = { }\n")
+        scan._register((str(self.f), "top_level_keys"), self.k1)
+        scan._register((str(self.g), "top_level_keys"), self.k2)
+
+    def _restart(self):
+        for n in self.NAMES:
+            getattr(scan, n).clear()
 
     def test_what_was_parsed_comes_back_after_a_restart(self):
         want = scan._cached(str(self.f), scan.top_level_keys)
-        scan.save_cache(self.r / "c.gz")
-        scan._parse_cache.clear()
-        scan._loaded.clear()
-        self.assertEqual(scan.load_cache(self.r / "c.gz"), 1)
+        scan.save_cache()
+        self._restart()
+        self.assertEqual(scan.ensure_loaded([self.k1]), 1)
         with mock.patch("modmanager.scan._read", side_effect=AssertionError("read the file again")):
-            self.assertEqual(scan._cached(str(self.f), scan.top_level_keys), want)
+            # read back as plain lists (no copy into tuples: they are only ever iterated)
+            self.assertEqual({tuple(k) for k in scan._cached(str(self.f), scan.top_level_keys)}, set(want))
         self.assertIn(("r", "REPLACE"), want)
+
+    def test_only_the_mods_that_changed_are_written_again(self):
+        scan._cached(str(self.f), scan.top_level_keys)
+        scan._cached(str(self.g), scan.top_level_keys)
+        scan.save_cache()
+        files = sorted(scan._cache_dir.glob("*.json.gz"))
+        self.assertEqual(len(files), 2, "one small file per mod")
+        before = {p: p.stat().st_mtime_ns for p in files}
+        self.g.write_text("x = { }\ny = { }\n")
+        scan._cached(str(self.g), scan.top_level_keys)
+        scan.save_cache()
+        after = {p: p.stat().st_mtime_ns for p in files}
+        self.assertEqual(sum(before[p] != after[p] for p in files), 1, "only the changed mod's file is written")
+        self._restart()
+        scan.ensure_loaded([self.k1, self.k2])
+        self.assertEqual({k for k, _ in scan._parse_cache[(str(self.g), "top_level_keys")][2]}, {"x", "y"})
+        self.assertIn((str(self.f), "top_level_keys"), scan._parse_cache, "the other mod's parses are still there")
+
+    def test_a_scan_reads_only_the_files_of_the_mods_it_compares(self):
+        scan._cached(str(self.f), scan.top_level_keys)
+        scan._cached(str(self.g), scan.top_level_keys)
+        scan.save_cache()
+        self._restart()
+        scan.ensure_loaded([self.k2])
+        self.assertEqual(list(scan._parse_cache), [(str(self.g), "top_level_keys")])
 
     def test_a_file_changed_since_it_was_saved_is_read_again(self):
         scan._cached(str(self.f), scan.top_level_keys)
-        scan.save_cache(self.r / "c.gz")
-        scan._parse_cache.clear()
-        scan._loaded.clear()
-        scan.load_cache(self.r / "c.gz")
+        scan.save_cache()
+        self._restart()
+        scan.ensure_loaded([self.k1])
         self.f.write_text("changed = { }\n# longer than before\n")
         self.assertEqual({k for k, _ in scan._cached(str(self.f), scan.top_level_keys)}, {"changed"})
 
@@ -287,16 +335,33 @@ class ParseCache(unittest.TestCase):
             scan._cached(str(self.f), scan.top_level_keys, trusted)
 
     def test_a_damaged_or_foreign_cache_file_is_a_cold_start_not_an_error(self):
-        for name, data in (("junk.gz", b"not gzip"), ("empty.gz", b"")):
-            (self.r / name).write_bytes(data)
-            self.assertEqual(scan.load_cache(self.r / name), 0)
         import gzip
-        with gzip.open(self.r / "old.gz", "wt") as f:
-            f.write('{"format": 99, "entries": []}')
-        self.assertEqual(scan.load_cache(self.r / "old.gz"), 0)
-        with gzip.open(self.r / "bad.gz", "wt") as f:
-            f.write('{"format": 1, "entries": [["p", "top_level_keys"]]}')
-        self.assertEqual(scan.load_cache(self.r / "bad.gz"), 0)
+        scan._cached(str(self.f), scan.top_level_keys)
+        scan.save_cache()
+        shard = scan._shard_file(self.k1)
+        for data in (b"not gzip", b""):
+            shard.write_bytes(data)
+            self._restart()
+            self.assertEqual(scan.ensure_loaded([self.k1]), 0)
+        for text in ('{"format": 99, "entries": []}', '{"format": 2, "key": ["x", []], "entries": []}',
+                     '{"format": 2, "key": [%s, []], "entries": [["p", "top_level_keys"]]}' % __import__("json").dumps(self.k1[0])):
+            with gzip.open(shard, "wt") as f:
+                f.write(text)
+            self._restart()
+            self.assertEqual(scan.ensure_loaded([self.k1]), 0)
+
+    def test_the_old_single_file_is_split_per_mod_once_and_removed(self):
+        import gzip
+        import json
+        rows = [[str(self.f), "top_level_keys", 1, 2, [["k", None]]], [str(self.g), "top_level_keys", 3, 4, [["x", None]]],
+                [str(self.r / "elsewhere" / "z.txt"), "top_level_keys", 5, 6, [["z", None]]]]
+        with gzip.open(self.cache, "wt") as f:
+            json.dump({"format": 1, "entries": rows}, f)
+        self._restart()
+        scan.load_cache(self.cache, {self.k1, self.k2})
+        self.assertFalse(self.cache.exists())
+        self.assertEqual(scan.ensure_loaded([self.k1, self.k2]), 2, "what belongs to a mod in use is kept, the rest dropped")
+        self.assertEqual(scan._parse_cache[(str(self.g), "top_level_keys")][:2], (3, 4))
 
 
 if __name__ == "__main__":

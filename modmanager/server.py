@@ -559,6 +559,13 @@ class GameApp:
             self._results.pop(next(iter(self._results)), None)
         self._results[key] = res
 
+    def cache_keys(self):
+        """The mod folders (and the base game's) this game's saved parses are filed under (see scan.shard_key)."""
+        keys = {scan.shard_key(m["root"], m.get("only", ())) for m in self.mods.values() if m.get("exists") and m.get("root")}
+        if self.game_dir and Path(self.game_dir).is_dir():
+            keys.add(scan.shard_key(self.game_dir, self.game.vanilla_only))
+        return keys
+
     def warm_order(self):
         """The playsets the start-up pass works out, the active one first."""
         data = self.store.data
@@ -584,7 +591,7 @@ class GameApp:
         since the job was made are dropped. Returns how many playsets were taken."""
         if job["mods"] != self.mods:
             return 0
-        scan.add_entries(answer["entries"])
+        scan.add_entries(answer["entries"], answer.get("roots"))
         self.files.update(answer["files"])
         self._trusted.update(answer["trusted"])
         n = 0
@@ -2074,7 +2081,7 @@ def make_handler(hub):
     return H
 
 
-def boot(hub, say=print, first=None):
+def boot(hub, say=print, first=None, defer=False):
     """Everything slow, done once before the window opens: read the mod folders of every game that has been used, load what
     was read last time, and work out the conflicts of every playset. Only the file reads are saved between starts; the
     comparing is done again every time. The playsets are shared out over a few worker processes (bootworker) so they
@@ -2094,7 +2101,7 @@ def boot(hub, say=print, first=None):
         say(f"{name}: {len(app.mods)} mods ({time.time() - t:.1f} s)")
         if app.mods:
             apps[gid] = app
-    check_playsets(hub, apps, say)
+    check_playsets(hub, apps, say, defer=defer)
     say(f"Ready ({time.time() - t0:.1f} s).")
 
 
@@ -2144,90 +2151,174 @@ def full_rescan(hub, say=lambda _t: None):
         hub.full_rescan_lock.release()
 
 
-def check_playsets(hub, apps, say):
-    """Work out the conflicts of every playset of these games: in worker processes when they can start, else here."""
+def check_playsets(hub, apps, say, defer=False):
+    """Work out the conflicts of every playset of these games: in worker processes when they can start, else here.
+    `defer`: the start-up that wants its window open as soon as the answers are in; closing the workers and saving what was
+    read then go on in the background."""
     if not apps:
         return
-    workers = _start_workers(hub, apps, say) if bootworker.usable() else {}
-    if workers:
-        scan.load_cache(next(iter(apps.values())).parse_cache_file())   # meanwhile: this process needs it for later clicks
+    cache_file = next(iter(apps.values())).parse_cache_file()
+    scan.load_cache(cache_file, set().union(*(a.cache_keys() for a in apps.values())))   # once: splits the old single cache file per mod
+    done = _run_pool(hub, apps, say, defer=defer) if bootworker.usable() else set()
     for gid, app in apps.items():
         name = hub.games[gid].name
-        if gid in workers:
-            t = time.time()
-            ok = [_finish_worker(hub, app, name, *w) for w in workers[gid]]
-            if all(ok):
-                say(f"{name}: ready ({time.time() - workers[gid][0][4]:.1f} s, in {len(ok)} worker process{'' if len(ok) == 1 else 'es'})")
-                continue
-            say(f"{name}: a worker process did not finish; checking the rest here instead.")
+        if gid in done:
+            continue
         t = time.time()
         app.warm(lambda m, name=name: say(f"{name}: {m}"), hub.lock)
         say(f"{name}: ready ({time.time() - t:.1f} s)")
     if scan.cache_dirty():
-        with perflog.timed("save parse cache", quiet=True):
-            scan.save_cache(next(iter(apps.values())).parse_cache_file())
+        def save():
+            with perflog.timed("save parse cache", quiet=True):
+                scan.save_cache(cache_file)
+        if defer:
+            threading.Thread(target=save, daemon=True, name="save-parse-cache").start()
+        else:
+            save()
 
 
-def _start_workers(hub, apps, say):
-    """Share the playsets of these games out over a few bootworker processes and start them.
-    -> {game id: [(job, process, reader threads, say, start time), ...]}"""
-    gids, jobs = [], []
+AFFINITY_LOOKAHEAD = 8   # how many of the biggest waiting playsets a worker may choose from (see _run_pool)
+LAST_POOL = {}   # what the last start-up pool did (seconds per phase, busy time per worker): read by the activity log and tests
+
+
+def _run_pool(hub, apps, say, meanwhile=None, defer=False):
+    """Work out the playsets of these games in worker processes: one queue of playsets, the slowest first (by the seconds
+    each took last start), and every worker is handed the next one as soon as it has answered, so none sits idle while
+    others still have a long line. A worker that dies gives its playset back to the others. `meanwhile()` runs here while the
+    workers work. -> the ids of the games whose playsets all came back (the rest are checked by the caller)."""
+    from collections import deque
+    t0 = time.time()
+    tasks = []
     for gid, app in apps.items():
         with hub.lock:
             job = app.warm_job()
-        if job is not None:
-            gids.append(gid)
-            jobs.append(job)
-    if not jobs:
-        return {}
-    out, failed = {}, set()
-    for n, job in bootworker.split(jobs, bootworker.worker_count()):
-        gid = gids[n]
-        name = hub.games[gid].name
+        for ps in (job["playsets"] if job else ()):
+            tasks.append({"gid": gid, "name": f"{gid}:{ps['name']}", "size": len(ps["order"]) + 10,
+                          "job": {**job, "playsets": [ps]}, "tries": 0, "mods": frozenset((gid, m) for m in ps["order"])})
+    if not tasks:
+        return set()
+    cache_file = next(iter(apps.values())).parse_cache_file()
+    times_path = bootworker.times_file(cache_file)
+    try:
+        known = json.loads(times_path.read_text(encoding="utf-8"))
+        known = {k: float(v) for k, v in known.items()} if isinstance(known, dict) else {}
+    except (OSError, ValueError, TypeError):
+        known = {}
+    queue, qlock = deque(bootworker.order_tasks(tasks, known)), threading.Lock()
+    procs = []
+    for _ in range(min(bootworker.worker_count(), len(tasks))):
         try:
-            p = bootworker.start(job)
-        except Exception as e:   # no worker: this game's playsets are checked in this process instead
-            errorlog.write_exception("boot worker", e, gid)
-            failed.add(gid)
-            continue
-        got = []
-        lines = threading.Thread(target=lambda p=p, name=name: [say(f"{name}: {ln.decode('utf-8', 'replace').rstrip()}") for ln in p.stderr],
-                                 daemon=True, name=f"boot-{gid}-progress")
-        answer = threading.Thread(target=lambda p=p: got.append(p.stdout.read()), daemon=True, name=f"boot-{gid}-answer")
-        lines.start()
-        answer.start()
-        out.setdefault(gid, []).append((job, p, (lines, answer, got), say, time.time()))
-    for gid in failed:   # a game with a worker that did not start is checked here; its other workers are not needed
-        for w in out.pop(gid, []):
-            w[1].kill()
-            w[1].wait(5)
-    if out:
-        say(f"Checking the playsets side by side in {sum(map(len, out.values()))} worker processes ...")
-    return out
+            procs.append(bootworker.start())
+        except Exception as e:
+            errorlog.write_exception("boot worker", e)
+            break
+    if not procs:
+        return set()
+    say(f"Checking the playsets side by side in {len(procs)} worker processes ...")
+    timings, used_by, failed = {}, {}, set()
+    phases, busy = {}, [0.0] * len(procs)
 
+    def next_task(known_mods):
+        """The next playset for a worker: of the few biggest still waiting, the one sharing the most mods with what this worker
+        has already read (listing a mod's files, checking them and loading what was saved about them is most of a playset's
+        time, and a worker does it only once per mod). The biggest first when it has seen nothing yet."""
+        with qlock:
+            if not queue:
+                return None
+            best, best_score = 0, -1.0
+            if known_mods:
+                for i in range(min(AFFINITY_LOOKAHEAD, len(queue))):
+                    t = queue[i]
+                    score = len(t["mods"] & known_mods) / max(1, len(t["mods"]))
+                    if score > best_score + 1e-9:
+                        best, best_score = i, score
+            task = queue[best]
+            del queue[best]
+            return task
 
-def _finish_worker(hub, app, name, job, p, readers, say, t, timeout=900):
-    """Wait for one worker and take its answers. False when it failed (the caller then checks the game itself)."""
-    lines, answer, got = readers
-    answer.join(timeout)
-    try:
-        p.wait(1 if answer.is_alive() else timeout)
-    except subprocess.TimeoutExpired:
-        p.kill()
-        p.wait(5)
-    lines.join(5)
-    for f in (p.stdout, p.stderr):
-        f.close()
-    try:
-        if p.returncode != 0 or not got:
-            raise RuntimeError(f"worker ended with code {p.returncode}")
-        res = pickle.loads(got[0])   # our own child process, started with our own code: trusted data
-        with hub.lock:
-            app.adopt_warm(job, res)
-    except Exception as e:
-        errorlog.write_exception("boot worker", e, app.game.id)
-        return False
-    return True
+    def feed(p, wid):
+        known_mods = set()
+        try:   # the worker's progress lines are not shown (the answers say it); reading them keeps its pipe from filling up
+            threading.Thread(target=lambda: [None for _ in p.stderr], daemon=True, name=f"boot-{wid}-err").start()
+            while True:
+                task = next_task(known_mods)
+                if task is None:
+                    break
+                known_mods |= task["mods"]
+                gid, app = task["gid"], apps[task["gid"]]
+                dog = threading.Timer(900, p.kill)   # a worker that hangs is killed; its answer then never comes
+                dog.start()
+                try:
+                    bootworker.send(p, task["job"])
+                    res = pickle.load(p.stdout)   # our own child process, started with our own code: trusted data
+                    with hub.lock:
+                        app.adopt_warm(task["job"], res)
+                except BaseException as e:
+                    task["tries"] += 1
+                    if task["tries"] < 2:
+                        with qlock:
+                            queue.appendleft(task)
+                    else:
+                        failed.add(gid)
+                    errorlog.write_exception("boot worker", e, gid)
+                    return
+                finally:
+                    dog.cancel()
+                timings[task["name"]] = res["seconds"][0]
+                busy[wid] += res["seconds"][0]
+                for k, v in res.get("phases", {}).items():
+                    phases[k] = phases.get(k, 0.0) + v
+                used_by.setdefault(gid, set()).add(wid)
+                say(f'{hub.games[gid].name}: playset "{task["job"]["playsets"][0]["name"]}" checked ({res["seconds"][0]:.1f} s)')
+        finally:
+            try:
+                p.stdin.close()
+            except OSError:
+                pass
+
+    feeders = [threading.Thread(target=feed, args=(p, i), daemon=True, name=f"boot-feed-{i}") for i, p in enumerate(procs)]
+    for t in feeders:
+        t.start()
+    if meanwhile:
+        meanwhile()
+    for t in feeders:
+        t.join()
+
+    def wind_down():   # every answer is in: closing the workers and noting the times is not something the window waits for
+        for p in procs:
+            try:
+                p.wait(5)
+            except subprocess.TimeoutExpired:
+                p.kill()
+                p.wait(5)
+            for f in (p.stdout, p.stderr):
+                f.close()
+        if timings:
+            merged = {**known, **{k: round(v, 1) for k, v in timings.items()}}
+            if any(abs(known.get(k, -9) - v) > max(0.5, v * 0.5) for k, v in timings.items()):   # only when something moved: no pointless disk write
+                try:
+                    tmp = times_path.with_name(times_path.name + ".tmp")
+                    tmp.write_text(json.dumps(merged, separators=(",", ":")), encoding="utf-8")
+                    os.replace(tmp, times_path)
+                except OSError:
+                    pass
+    if defer:
+        threading.Thread(target=wind_down, daemon=True, name="boot-wind-down").start()
+    else:
+        wind_down()
+    LAST_POOL.clear()
+    LAST_POOL.update({"wall": time.time() - t0, "workers": len(procs), "phases": phases, "busy": busy})
+    perflog.log("boot pool: " + ", ".join(f"{k} {v:.1f} s" for k, v in sorted(phases.items(), key=lambda kv: -kv[1]))
+                + f"; worker busy {[round(b, 1) for b in busy]}; wall {time.time() - t0:.1f} s")
+    left = {t["gid"] for t in queue} | failed
+    ok = set()
+    for gid in {t["gid"] for t in tasks} - left:
+        n = len(used_by.get(gid, ()))
+        say(f"{hub.games[gid].name}: ready ({time.time() - t0:.1f} s, in {n} worker process{'' if n == 1 else 'es'})")
+        ok.add(gid)
+    for gid in left:
+        say(f"{hub.games[gid].name}: a worker process did not finish; checking the rest here instead.")
+    return ok
 
 
 def adopts_open_window(mode, environ, app_window):
@@ -2290,7 +2381,7 @@ def serve(port=8765, open_browser=True, overrides=None, initial_game=None, windo
 
     try:
         if os.environ.get("MODMANAGER_BOOT") != "0":
-            boot(hub, say, first=initial_game)
+            boot(hub, say, first=initial_game, defer=True)
         if os.environ.get("MODMANAGER_PREWARM") != "0":
             hub.enable_prewarm()
         hub.ready = True

@@ -2,6 +2,8 @@
 import json
 import os
 import re
+import threading
+import time
 from collections import defaultdict
 import xml.etree.ElementTree as ET
 from pathlib import Path
@@ -369,8 +371,32 @@ def loc_keys(text):
     return out
 
 
-# file reads in flight at once: one per core (more made the whole PC lag), at least 2
-WORKERS = max(2, os.cpu_count() or 2)
+def physical_cores():
+    """Real cores of this PC (os.cpu_count() also counts the hyper-threads, twice as many on most PCs, and starting that
+    many processes or threads made the whole PC lag). Falls back to half the logical count when Windows cannot say."""
+    logical = os.cpu_count() or 2
+    try:
+        if os.name == "nt":
+            import ctypes
+
+            class Info(ctypes.Structure):   # SYSTEM_LOGICAL_PROCESSOR_INFORMATION
+                _fields_ = [("mask", ctypes.c_size_t), ("relationship", ctypes.c_ulong), ("pad", ctypes.c_ubyte * 16)]
+
+            size = ctypes.c_ulong(0)
+            fn = ctypes.windll.kernel32.GetLogicalProcessorInformation
+            fn(None, ctypes.byref(size))
+            buf = (Info * (size.value // ctypes.sizeof(Info)))()
+            if size.value and fn(buf, ctypes.byref(size)):
+                n = sum(1 for i in buf if i.relationship == 0)   # RelationProcessorCore
+                if n:
+                    return min(n, logical)
+    except Exception:
+        pass
+    return max(1, logical // 2)
+
+
+# file reads in flight at once: one per real core (more made the whole PC lag), at least 2
+WORKERS = max(2, physical_cores())
 
 
 def _adaptive_map(fn, items, per_item_slow, trial=8):
@@ -412,12 +438,47 @@ class ScanCancelled(Exception):
     """A newer request made the running conflict scan pointless."""
 
 
-_parse_cache = {}   # (path, parser name) -> (mtime_ns, size, frozenset of keys)
-_loaded = set()     # cache files already read into _parse_cache
-_new_entries = 0    # parses done since the cache was last loaded or saved
+_parse_cache = {}   # (path, parser name) -> (mtime_ns, size, keys: a frozenset when parsed here, a list when read from the file)
+_new_entries = 0    # parses done since the cache was last saved
 _fresh = set()      # keys parsed (new or changed) in this process: what a start-up worker hands back to the app
-CACHE_FORMAT = 1
+CACHE_FORMAT = 2
 MAX_CACHE = 300_000
+
+# What was parsed is kept on disk in one small file per mod folder (<cache folder>/<hash>.json.gz), not in one big file: the
+# keys of a big mod list are hundreds of MB in memory, and reading them all took every start-up worker seconds before its
+# first answer. A scan now reads only the files of the mods it is about to compare, and a save writes only the mods that changed.
+_cache_dir = None   # the folder of those files (None: nothing is read or saved)
+_shard_loaded = set()   # shard keys (mod folder, base-game folders) already read
+_shard_members = {}     # shard key -> {(path, parser)} of the files in it
+_root_of = {}           # (path, parser) -> shard key
+_dirty_shards = set()   # shards with parses that are not saved yet
+_save_lock = threading.RLock()
+
+
+def shard_key(root, only=()):
+    return (str(root), tuple(only or ()))
+
+
+def _register(ckey, skey):
+    _root_of[ckey] = skey
+    _shard_members.setdefault(skey, set()).add(ckey)
+
+
+def _mark_new(key):
+    skey = _root_of.get(key)
+    if skey is not None:
+        _dirty_shards.add(skey)
+
+
+def _shard_file(skey):
+    import hashlib
+    return _cache_dir / (hashlib.sha1(repr(skey).encode("utf-8")).hexdigest()[:24] + ".json.gz")
+
+
+def _clear_cache():
+    _parse_cache.clear()
+    _shard_loaded.clear()
+    _dirty_shards.clear()   # what was not saved yet is parsed again when needed
 
 
 def _cached(path, fn, trusted=None):
@@ -432,10 +493,11 @@ def _cached(path, fn, trusted=None):
     st = os.stat(path)
     if hit is None or hit[0] != st.st_mtime_ns or hit[1] != st.st_size:
         if len(_parse_cache) > MAX_CACHE:
-            _parse_cache.clear()
+            _clear_cache()
         hit = _parse_cache[key] = (st.st_mtime_ns, st.st_size, frozenset(fn(_read(path))))
         _new_entries += 1
         _fresh.add(key)
+        _mark_new(key)
     if trusted is not None:
         trusted.add(key)
     return hit[2]
@@ -450,48 +512,153 @@ def fresh_entries():
     return {k: _parse_cache[k] for k in _fresh if k in _parse_cache}
 
 
-def add_entries(entries):
+def take_fresh():
+    """Like fresh_entries, but each parse is handed over once (a worker that answers several jobs sends only what is new)."""
+    out = {k: _parse_cache[k] for k in _fresh if k in _parse_cache}
+    _fresh.clear()
+    return out
+
+
+def roots_of(entries):
+    """{(path, parser): shard key} for these entries, so the process that receives them knows which mod they belong to."""
+    return {k: _root_of[k] for k in entries if k in _root_of}
+
+
+def add_entries(entries, roots=None):
     """Take parses made by another process (a start-up worker); they are saved with the next save_cache."""
     global _new_entries
     if len(_parse_cache) + len(entries) > MAX_CACHE:
-        _parse_cache.clear()
+        _clear_cache()
     _parse_cache.update(entries)
+    for k, skey in (roots or {}).items():
+        _register(k, tuple(skey) if not isinstance(skey, tuple) else skey)
+        _dirty_shards.add(_root_of[k])
     _new_entries += len(entries)
 
 
-def save_cache(path):
-    """Write what was parsed to a gzip'd JSON file, so the next start does not read every mod file again."""
-    global _new_entries
+def _read_shard(skey):
+    """The rows of one shard file: [[path, parser, mtime_ns, size, keys], ...] ([] when missing or damaged)."""
     import gzip
-    pending = _new_entries
-    rows = [[p, name, v[0], v[1], list(v[2])] for (p, name), v in list(_parse_cache.items())]
-    tmp = Path(str(path) + ".tmp")
-    with gzip.open(tmp, "wt", encoding="utf-8", compresslevel=3) as f:
-        json.dump({"format": CACHE_FORMAT, "entries": rows}, f, separators=(",", ":"))
-    os.replace(tmp, path)
-    _new_entries = max(0, _new_entries - pending)
-
-
-def load_cache(path):
-    """Read a file made by save_cache (once per file). Anything wrong with it just means a cold start."""
-    import gzip
-    if str(path) in _loaded:
-        return 0
-    _loaded.add(str(path))
-    n = 0
     try:
-        with gzip.open(path, "rt", encoding="utf-8") as f:
+        with gzip.open(_shard_file(skey), "rt", encoding="utf-8") as f:
             doc = json.load(f)
-        if not isinstance(doc, dict) or doc.get("format") != CACHE_FORMAT:
-            return 0
-        for p, name, mtime, size, keys in doc["entries"]:
-            key = (p, name)
-            if name in ("top_level_keys", "loc_keys") and key not in _parse_cache:
-                _parse_cache[key] = (mtime, size, frozenset(tuple(k) for k in keys))
-                n += 1
+        if isinstance(doc, dict) and doc.get("format") == CACHE_FORMAT and doc.get("key") == [skey[0], list(skey[1])]:
+            return doc["entries"]
     except (OSError, ValueError, KeyError, TypeError, EOFError):
         pass
+    return []
+
+
+def ensure_loaded(skeys):
+    """Read the saved parses of these mods (once each). Anything wrong with a file just means those mods are parsed again."""
+    if _cache_dir is None:
+        return 0
+    n = 0
+    with _save_lock:
+        for skey in skeys:
+            if skey in _shard_loaded:
+                continue
+            _shard_loaded.add(skey)
+            try:
+                for p, name, mtime, size, keys in _read_shard(skey):
+                    ck = (p, name)
+                    if name in ("top_level_keys", "loc_keys") and ck not in _parse_cache:
+                        _parse_cache[ck] = (mtime, size, keys)   # as read (lists): only ever iterated, so no copy into tuples
+                        _register(ck, skey)
+                        n += 1
+            except (ValueError, TypeError):
+                pass
     return n
+
+
+def _write_shard(skey, rows):
+    import gzip
+    f = _shard_file(skey)
+    tmp = f.with_name(f.name + ".tmp")
+    with gzip.open(tmp, "wt", encoding="utf-8", compresslevel=1) as out:
+        json.dump({"format": CACHE_FORMAT, "key": [skey[0], list(skey[1])], "entries": rows}, out, separators=(",", ":"))
+    os.replace(tmp, f)
+
+
+def save_cache(path=None):
+    """Write the mods whose parses changed since the last save (a few small files), so the next start does not read their files again."""
+    global _new_entries
+    if path is not None and _cache_dir is None:
+        load_cache(path)
+    if _cache_dir is None:
+        return
+    with _save_lock:
+        pending = _new_entries
+        dirty = list(_dirty_shards)
+        _dirty_shards.difference_update(dirty)
+        _cache_dir.mkdir(parents=True, exist_ok=True)
+        ensure_loaded(dirty)   # what the file holds already joins what was parsed now
+        for skey in dirty:
+            memo = _row_memo.get(skey)
+            current = {r[4] for r in memo[2] if r[4]} if memo else None   # files the mod still has: gone ones are dropped
+            rows = [[p, name, v[0], v[1], list(v[2])] for (p, name) in _shard_members.get(skey, ())
+                    if (current is None or (p, name) in current) and (v := _parse_cache.get((p, name))) is not None]
+            try:
+                _write_shard(skey, rows)
+            except OSError:
+                _dirty_shards.add(skey)
+        _new_entries = max(0, _new_entries - pending)
+
+
+def load_cache(path, migrate_keys=None):
+    """Point the cache at its folder (next to `path`, the file older versions wrote; nothing is read yet: scans read the mods
+    they need). With `migrate_keys` (the shard keys of every mod and base game in use) the old single file is split into the
+    new files once, and removed."""
+    global _cache_dir
+    path = Path(path)
+    _cache_dir = path.parent / "parse-cache"
+    if migrate_keys is not None and path.is_file():
+        _migrate(path, migrate_keys)
+    return 0
+
+
+def _migrate(path, keys):
+    import gzip
+    with _save_lock:
+        by_root = {}
+        for k in keys:
+            by_root.setdefault(k[0], []).append(k)
+        groups = {}
+        try:
+            for p in (path, Path(str(path) + ".new")):
+                if not p.is_file():
+                    continue
+                with gzip.open(p, "rt", encoding="utf-8") as f:
+                    doc = json.load(f)
+                if not isinstance(doc, dict) or doc.get("format") != 1:
+                    continue
+                for row in doc["entries"]:
+                    d = os.path.dirname(row[0])
+                    for _ in range(14):
+                        cands = by_root.get(d)
+                        if cands:
+                            rel0 = row[0][len(d) + 1:].replace("\\", "/").split("/")[0]
+                            hit = next((k for k in cands if not k[1] or rel0 in k[1]), None)
+                            if hit:
+                                groups.setdefault(hit, {})[(row[0], row[1])] = row
+                                break
+                        nd = os.path.dirname(d)
+                        if nd == d:
+                            break
+                        d = nd
+        except (OSError, ValueError, KeyError, TypeError, EOFError):
+            pass   # a damaged old file: a cold start
+        _cache_dir.mkdir(parents=True, exist_ok=True)
+        for skey, rows in groups.items():
+            try:
+                _write_shard(skey, list(rows.values()))
+            except OSError:
+                return   # keep the old file: try again next time
+        for p in (path, Path(str(path) + ".new")):
+            try:
+                p.unlink()
+            except OSError:
+                pass
 
 
 def _probe_many(items):
@@ -518,7 +685,7 @@ def prefetch(todo, trusted=None, progress=None, should_stop=None):
     the mods were last read from disk (`trusted`) are skipped."""
     global _new_entries
     if trusted is not None:
-        todo = [(p, fn) for p, fn in todo if (p, fn.__name__) not in trusted]
+        todo =[(p, fn) for p, fn in todo if (p, fn.__name__) not in trusted]
     total, done = len(todo), 0
     for i in range(0, total, 1000):   # read a batch on the threads while this thread only waits, then parse it (no fighting over the GIL)
         batch = todo[i:i + 1000]
@@ -531,10 +698,11 @@ def prefetch(todo, trusted=None, progress=None, should_stop=None):
                     trusted.add(key)
             elif r:
                 if len(_parse_cache) > MAX_CACHE:
-                    _parse_cache.clear()
+                    _clear_cache()
                 _parse_cache[key] = (r[0], r[1], frozenset(fn(r[2])))
                 _new_entries += 1
                 _fresh.add(key)
+                _mark_new(key)
                 if trusted is not None:
                     trusted.add(key)
         done += len(batch)
@@ -586,6 +754,50 @@ def pair_summary(conflicts, limit=300):
     return out[:limit]
 
 
+PHASES = {}   # phase name -> seconds spent in find_conflicts so far (sums over scans; see take_phases)
+
+
+def take_phases():
+    out = dict(PHASES)
+    PHASES.clear()
+    return out
+
+
+_row_memo = {}   # (root, only) ->(listing, def_dirs, rows, replace_path counts)
+
+
+def _entry(key, listing, def_dirs):
+    """-> (listing, rows, counts) for one mod's file listing. rows = [(rel, path, category, kind, cache key)], kind 0 = nothing
+    to read, 1 = definitions (.txt in a script folder), 2 = localization; worked out once per listing instead of once per
+    playset (the same mod is in many playsets). Used again only while the listing is the very same object."""
+    key = shard_key(*key)
+    hit = _row_memo.get(key)
+    if hit is not None and hit[0] is listing and hit[1] == def_dirs:
+        return listing, hit[2], hit[3]
+    dir_cat, rows = {}, []
+    for rel, p in listing.items():
+        cat = None
+        if rel.endswith(".txt"):
+            d = rel.rpartition("/")[0]
+            if d not in dir_cat:
+                dir_cat[d] = def_category(rel, def_dirs)
+            cat = dir_cat[d]
+        if cat:
+            rows.append((rel, p, cat, 1, (p, "top_level_keys")))
+        elif rel.endswith(".yml") and "localization" in rel.split("/")[:2] and "/replace/" not in rel:
+            rows.append((rel, p, None, 2, (p, "loc_keys")))
+        else:
+            rows.append((rel, p, None, 0, None))
+    counts = {}
+    if len(_row_memo) > 4000:
+        _row_memo.clear()
+    _row_memo[key] = (listing, def_dirs, rows, counts)
+    for r in rows:   # which mod each parse belongs to: that is the file it is saved in
+        if r[4]:
+            _register(r[4], key)
+    return listing, rows, counts
+
+
 def find_conflicts(mods, order, files_cache=None, def_dirs=DEFAULT_DEF_DIRS, vanilla=None, trusted=None, should_stop=None,
                    progress=None):
     """order: list of mod ids, first loads first (later wins). `vanilla` = (game folder, only-dirs)
@@ -603,6 +815,13 @@ def find_conflicts(mods, order, files_cache=None, def_dirs=DEFAULT_DEF_DIRS, van
       localization same loc key in different files (info; never reported against the base game)
     REPLACE: definitions are intentional overrides (info) unless the winner is a plain redefinition.
     """
+    t_last = [time.perf_counter()]
+
+    def lap(name):   # where the time of a scan goes (read by the start-up workers and the activity log)
+        now = time.perf_counter()
+        PHASES[name] = PHASES.get(name, 0.0) + now - t_last[0]
+        t_last[0] = now
+
     cache = files_cache if files_cache is not None else {}
     parse = _cached if trusted is None else (lambda p, fn: _cached(p, fn, trusted))
     mods = dict(mods)
@@ -610,9 +829,12 @@ def find_conflicts(mods, order, files_cache=None, def_dirs=DEFAULT_DEF_DIRS, van
     if vanilla:
         mods[VANILLA] = {"exists": True, "root": str(vanilla[0]), "replace_path": [], "only": tuple(vanilla[1] or ())}
         order = [VANILLA] + order
-    seen_files, seen_defs, seen_patch, seen_loc = defaultdict(list), {}, defaultdict(list), defaultdict(list)
+    # seen_files / seen_loc: the first mod (or entry) is kept bare, a list only once a second one shows up (nearly all are alone)
+    seen_files, seen_defs, seen_patch, seen_loc = {}, {}, defaultdict(list), {}
+    shared_files, shared_defs, shared_loc = [], [], []   # the ones more than one mod has, noted as they turn up
+    wanted = set()   # script folders in which some mod defines something
     replaced = []
-    loaded = []  # (mid, files)
+    loaded = []  # (mid, files, replace_path counts)
     van_files = {}
     dir_cat = {}  # script category per directory (it only depends on the folders of the path)
 
@@ -621,13 +843,6 @@ def find_conflicts(mods, order, files_cache=None, def_dirs=DEFAULT_DEF_DIRS, van
         if d not in dir_cat:
             dir_cat[d] = def_category(rel, def_dirs)
         return dir_cat[d]
-
-    def parser_for(rel):
-        if rel.endswith(".txt") and category(rel):
-            return top_level_keys
-        if rel.endswith(".yml") and "localization" in rel.split("/")[:2] and "/replace/" not in rel:
-            return loc_keys
-        return None
 
     # ahead of the comparison, in parallel: every mod's file list, then every file that has to be read
     roots = []
@@ -645,12 +860,17 @@ def find_conflicts(mods, order, files_cache=None, def_dirs=DEFAULT_DEF_DIRS, van
             raise ScanCancelled()
         if progress:
             progress(f"listing files {min(i + 200, len(roots))} of {len(roots)} mods")
+    lap("list files")
+    ensure_loaded([shard_key(m["root"], m.get("only", ())) for m in map(mods.get, order) if m and m["exists"]])   # only these mods' saved parses
+    lap("load saved parses")
     todo = []
     for mid in order:
         m = mods.get(mid)
         if m and m["exists"] and mid != VANILLA:
-            todo += [(p, fn) for rel, p in cache[(m["root"], tuple(m.get("only", ())))].items() if (fn := parser_for(rel))]
+            k = (m["root"], tuple(m.get("only", ())))
+            todo += [(r[1], top_level_keys if r[3] == 1 else loc_keys) for r in _entry(k, cache[k], def_dirs)[1] if r[3]]
     prefetch(todo, trusted, progress, should_stop)
+    lap("check files for changes")
     if progress:
         progress(f"comparing {len(order)} mods")
 
@@ -663,44 +883,73 @@ def find_conflicts(mods, order, files_cache=None, def_dirs=DEFAULT_DEF_DIRS, van
         key = (m["root"], tuple(m.get("only", ())))
         if key not in cache:
             cache[key] = list_files(m["root"], m.get("only", ()))
-        files = cache[key]
+        files, rows, counts = _entry(key, cache[key], def_dirs)
         for rp in m["replace_path"]:
             n, hit = 0, []
-            for pm, pfiles in loaded:
-                c = sum(1 for r in pfiles if r.startswith(rp + "/"))
+            for pm, pfiles, pcounts in loaded:
+                c = pcounts.get(rp)
+                if c is None:   # once per mod listing and folder, not once per playset
+                    c = pcounts[rp] = sum(1 for r in pfiles if r.startswith(rp + "/"))
                 if c:
                     n += c
                     hit.append(pm)
             if hit:
                 replaced.append({"kind": "replace", "severity": "warn", "path": f"{rp}/ ({n} files)",
                                  "mods": hit + [mid], "winner": mid})
-        loaded.append((mid, files))
+        loaded.append((mid, files, counts))
         if mid == VANILLA:  # parsed lazily below, only where a mod defines the same keys
             van_files = files
             for rel in files:
-                seen_files[rel].append(mid)
+                prev = seen_files.get(rel)
+                if prev is None:
+                    seen_files[rel] = mid
+                elif type(prev) is str:
+                    seen_files[rel] = [prev, mid]
+                    shared_files.append(rel)
+                else:
+                    prev.append(mid)
             continue
-        for rel, p in files.items():
-            seen_files[rel].append(mid)
-            cat = category(rel) if rel.endswith(".txt") else None
-            if cat:
-                for k, mode in parse(p, top_level_keys):
+        pget, sget, dget = _parse_cache.get, seen_files.get, seen_defs.get
+        for rel, p, cat, kind, ckey in rows:   # what each file is was worked out once for this mod's listing (see _entry)
+            prev = sget(rel)
+            if prev is None:
+                seen_files[rel] = mid
+            elif type(prev) is str:
+                seen_files[rel] = [prev, mid]
+                shared_files.append(rel)
+            else:
+                prev.append(mid)
+            if kind == 1:
+                hit = pget(ckey)
+                ks = hit[2] if hit is not None and trusted is not None and ckey in trusted else parse(p, top_level_keys)
+                if ks:
+                    wanted.add(cat)
+                for k, mode in ks:
                     if mode and "INJECT" in mode:
                         seen_patch[(cat, k)].append(mid)
                     else:   # nearly every key is defined once: keep that as a bare tuple, a list only once a second one shows up
                         kk = (cat, k)
-                        prev = seen_defs.get(kk)
+                        prev = dget(kk)
                         if prev is None:
                             seen_defs[kk] = (mid, rel, mode)
                         elif type(prev) is tuple:
                             seen_defs[kk] = [prev, (mid, rel, mode)]
+                            shared_defs.append(kk)   # now shared: the report looks at these only, not at every key
                         else:
                             prev.append((mid, rel, mode))
-            elif "localization" in rel.split("/")[:2] and rel.endswith(".yml") and "/replace/" not in rel:
-                for lang, k in parse(p, loc_keys):
-                    seen_loc[(lang, k)].append((mid, rel))
+            elif kind == 2:
+                hit = pget(ckey)
+                for lang, k in (hit[2] if hit is not None and trusted is not None and ckey in trusted else parse(p, loc_keys)):
+                    kk = (lang, k)
+                    prev = seen_loc.get(kk)
+                    if prev is None:
+                        seen_loc[kk] = (mid, rel)
+                    elif type(prev) is tuple:
+                        seen_loc[kk] = [prev, (mid, rel)]
+                        shared_loc.append(kk)
+                    else:
+                        prev.append((mid, rel))
     if van_files:
-        wanted = {c for c, _ in seen_defs}
         prefetch([(p, top_level_keys) for rel, p in van_files.items() if rel.endswith(".txt") and category(rel) in wanted],
                  trusted, progress, should_stop)
         for rel, p in van_files.items():
@@ -709,20 +958,25 @@ def find_conflicts(mods, order, files_cache=None, def_dirs=DEFAULT_DEF_DIRS, van
                 for k, mode in parse(p, top_level_keys):
                     if not (mode and "INJECT" in mode) and (cat, k) in seen_defs:
                         prev = seen_defs[(cat, k)]
-                        seen_defs[(cat, k)] = [prev, (VANILLA, rel, mode)] if type(prev) is tuple else prev + [(VANILLA, rel, mode)]
+                        if type(prev) is tuple:
+                            seen_defs[(cat, k)] = [prev, (VANILLA, rel, mode)]
+                            shared_defs.append((cat, k))
+                        else:
+                            seen_defs[(cat, k)] = prev + [(VANILLA, rel, mode)]
+    lap("compare mods")
+    pos = {mid: n for n, mid in reversed(list(enumerate(order)))}   # load position of each mod (the first one, if a mod were listed twice)
     out = []
-    for rel, ids in sorted(seen_files.items()):
-        if len(ids) > 1:
-            out.append({"kind": "file", "severity": "warn", "path": rel, "mods": ids, "winner": ids[-1]})
-    for (cat, k), entries in sorted(seen_defs.items()):
-        if type(entries) is tuple:  # nearly every key: one mod defines it, nothing to compare
-            continue
+    for rel in sorted(shared_files):   # only what two mods share is looked at: nearly every file and key belongs to one mod
+        ids = seen_files[rel]
+        out.append({"kind": "file", "severity": "warn", "path": rel, "mods": ids, "winner": ids[-1]})
+    for (cat, k) in sorted(shared_defs):
+        entries = seen_defs[(cat, k)]
         ids = {i for i, _, _ in entries}
         by_file = {}  # which mods define the key in which file (only built for the few keys that are shared)
         for i, rel, md in entries:
             by_file.setdefault(rel, []).append((i, md))
         if len(ids) > 1 and len(by_file) > 1:  # same-file clashes are already 'file' conflicts
-            ordered = [i for i in order if i in ids]
+            ordered = sorted(ids, key=pos.__getitem__)
             winner = ordered[-1]
             intentional = any(md and md.startswith("REPLACE") for i, _, md in entries if i == winner)
             files = {}
@@ -732,20 +986,20 @@ def find_conflicts(mods, order, files_cache=None, def_dirs=DEFAULT_DEF_DIRS, van
             out.append({"kind": "definition", "severity": "info" if intentional else "warn",
                         "path": f"{cat}: {k}", "mods": ordered, "winner": winner, "files": files})
     for (cat, k), ids in sorted(seen_patch.items()):
-        ordered = [i for i in order if i in set(ids)]
+        ordered = sorted(set(ids), key=pos.__getitem__)
         out.append({"kind": "patch", "severity": "info", "path": f"{cat}: {k}", "mods": ordered,
                     "winner": ordered[-1]})
-    for (lang, k), entries in sorted(seen_loc.items()):
-        if len(entries) < 2:
-            continue
+    for (lang, k) in sorted(shared_loc):
+        entries = seen_loc[(lang, k)]
         ids = {i for i, _ in entries}
         rels = {r for _, r in entries}
         if len(ids) > 1 and len(rels) > 1 and len(rels) == len(entries):  # every file counted once
-            ordered = [i for i in order if i in ids]
+            ordered = sorted(ids, key=pos.__getitem__)
             out.append({"kind": "localization", "severity": "info", "path": f"{lang}: {k}",
                         "mods": ordered, "winner": ordered[-1]})
     out.extend(replaced)
     for x in out:
         if x["mods"][0] == VANILLA and len(x["mods"]) == 2:  # one mod vs the base game; 2+ mods is a real clash
             x["vanilla"] = True
+    lap("build the report")
     return out

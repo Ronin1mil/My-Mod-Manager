@@ -20,7 +20,7 @@ Folder: `%APPDATA%\Ronin Mod Manager\` (that is `C:\Users\<you>\AppData\Roaming\
 |---|---|
 | `settings.json` | app-wide settings |
 | `custom_games.json` | games added with "Add a game (beta)" |
-| `parse-cache.json.gz` | what was read from mod files (definition names), so a restart does not read them all again; safe to delete |
+| `parse-cache/` | what was read from mod files (definition names), one small file per mod folder, so a restart does not read them all again and a scan loads only the mods it compares; safe to delete. An older single `parse-cache.json.gz` is split into this folder once and removed. `boot-times.json` next to it holds how long each playset took last start (slowest are worked out first) |
 | `<game>\playsets.json` | playsets and per-game settings (folders, colour scheme, text size, favourites), each playset's notes on its mods, the Undo/Redo steps of each playset (`history`, 30 each) and the last 10 deleted playsets (`trash`) |
 | `<game>\library.json` | the mod library: tags, sources, what is new or updated |
 | `<game>\backups\` | mods moved aside when uninstalled or upgraded |

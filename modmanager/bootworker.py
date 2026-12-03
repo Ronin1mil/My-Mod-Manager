@@ -18,28 +18,51 @@ from . import scan
 RUN = "import sys; sys.path.insert(0, sys.argv[1]); from modmanager.bootworker import main; main()"
 
 
-def run(job, say=lambda _t: None):
-    """Work out every playset in `job`; -> {results: [one summary per playset], files, trusted, entries}."""
+def run(job, say=lambda _t: None, state=None):
+    """Work out every playset in `job`; -> {results: [one summary per playset], files, trusted, entries, seconds}.
+    `state` (a worker that answers several jobs) keeps the file listings and the checked files between them and sends
+    back only what is new since its last answer."""
     scan.load_cache(job["cache"])
-    files, trusted, results = {}, set(), []
+    st = state if state is not None else {"files": {}, "trusted": set(), "sent_files": set(), "sent_trusted": set()}
+    files, trusted, results, seconds = st["files"], st["trusted"], [], []
     for ps in job["playsets"]:
         t = time.time()
         conflicts = scan.find_conflicts(job["mods"], ps["order"], files, job["defs"], ps["vanilla"], trusted=trusted)
         results.append(scan.summarize(conflicts))
-        say(f'playset "{ps["name"]}" checked ({time.time() - t:.1f} s)')
-    return {"results": results, "files": files, "trusted": trusted, "entries": scan.fresh_entries()}
+        seconds.append(time.time() - t)
+        say(f'playset "{ps["name"]}" checked ({seconds[-1]:.1f} s)')
+    if state is None:
+        fresh = scan.fresh_entries()
+        return {"results": results, "files": files, "trusted": trusted, "entries": fresh, "roots": scan.roots_of(fresh), "seconds": seconds,
+                "phases": scan.take_phases()}
+    new_files = {k: v for k, v in files.items() if k not in st["sent_files"]}
+    new_trusted = trusted - st["sent_trusted"]
+    st["sent_files"].update(new_files)
+    st["sent_trusted"].update(new_trusted)
+    fresh = scan.take_fresh()
+    return {"results": results, "files": new_files, "trusted": new_trusted, "entries": fresh, "roots": scan.roots_of(fresh),
+            "seconds": seconds, "phases": scan.take_phases()}
 
 
 def main():
-    job = pickle.load(sys.stdin.buffer)
-
+    """Answer jobs one after another until the app closes our input (the cache is read once, not once per job)."""
     def say(text):
         sys.stderr.write(text + "\n")
         sys.stderr.flush()
 
-    answer = run(job, say)
-    pickle.dump(answer, sys.stdout.buffer, protocol=pickle.HIGHEST_PROTOCOL)
-    sys.stdout.buffer.flush()
+    state = {"files": {}, "trusted": set(), "sent_files": set(), "sent_trusted": set()}
+    while True:
+        try:
+            job = pickle.load(sys.stdin.buffer)
+        except EOFError:
+            break
+        answer = run(job, say, state)
+        pickle.dump(answer, sys.stdout.buffer, protocol=pickle.HIGHEST_PROTOCOL)
+        sys.stdout.buffer.flush()
+    # Leave now: a normal exit would free the millions of cached keys one by one (seconds, with the app waiting for it).
+    sys.stdout.flush()
+    sys.stderr.flush()
+    os._exit(0)
 
 
 MAX_PROCS = 16   # beyond this each extra process mostly adds start-up cost and memory
@@ -68,10 +91,10 @@ def free_memory_mb():
 
 
 def worker_count():
-    """How many workers at once: every core but one (the app and the browser keep that one), at least 2, at most
+    """How many workers at once: every real core but one (the app and the browser keep that one; hyper-threads are not counted), at least 2, at most
     MAX_PROCS, and no more than the free memory allows. `split` never makes more workers than there are playsets.
     (On an 8-core Ryzen with 33 playsets in 3 games: 1 process per game 26 s, 5-7 processes ~18 s.)"""
-    n = max(2, min(MAX_PROCS, (os.cpu_count() or 2) - 1))
+    n = max(2, min(MAX_PROCS, scan.physical_cores() - 1))
     mem = free_memory_mb()
     if mem:
         n = min(n, max(2, mem // MB_PER_PROC))
@@ -109,16 +132,36 @@ def python():
     return str(exe)
 
 
-def start(job):
-    """Start a worker for one job; returns the Popen (stdin already written and closed, so it is working)."""
+def start(job=None):
+    """Start a worker. With a job, it is written and stdin closed (the worker answers it and ends); without one, the
+    worker waits for jobs sent with `send` and ends when stdin is closed."""
     root = str(Path(__file__).resolve().parent.parent)   # the source folder, or the .pyzw file itself
     flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)   # no console window flashing up, even from python.exe
-    p = subprocess.Popen([python(),"-I", "-c", RUN, root], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+    p = subprocess.Popen([python(), "-I", "-c", RUN, root], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                          stderr=subprocess.PIPE, creationflags=flags)
-    try:
-        pickle.dump(job, p.stdin, protocol=pickle.HIGHEST_PROTOCOL)
-        p.stdin.close()
-    except OSError:
-        p.kill()
-        raise
+    if job is not None:
+        try:
+            send(p, job)
+            p.stdin.close()
+        except OSError:
+            p.kill()
+            raise
     return p
+
+
+def send(p, job):
+    pickle.dump(job, p.stdin, protocol=pickle.HIGHEST_PROTOCOL)
+    p.stdin.flush()
+
+
+def times_file(cache_file):
+    """Where the seconds each playset took last time are kept (a few KB), so the slowest go first next time."""
+    return Path(str(cache_file)).with_name("boot-times.json")
+
+
+def order_tasks(tasks, known):
+    """Slowest first (the biggest pieces first keeps every worker busy to the end). `known` = {task name: seconds from
+    the last start}; a playset not seen before is guessed from its mod count, scaled to the ones that are known."""
+    ratios = [known[t["name"]] / t["size"] for t in tasks if t["name"] in known and t["size"]]
+    scale = sum(ratios) / len(ratios) if ratios else 0.02
+    return sorted(tasks, key=lambda t: known.get(t["name"], t["size"] * scale), reverse=True)
