@@ -77,6 +77,18 @@ class CopyLogic(unittest.TestCase):
             with self.assertRaises(ValueError, msg=bad):
                 self.run_import(files=[bad])
 
+    def test_both_windows_and_posix_escapes_are_refused_on_either_system(self):
+        """On Linux "C:/x" and "..\\x" are ordinary names; they must still be refused (the page may send either form)."""
+        import pathlib
+        bad = ("../x.v3", "/etc/passwd", "C:/Windows/x.v3", "c:x.v3", "..\\x.v3", "sub\\..\\..\\x.v3", "\\\\server\\share\\x.v3", "")
+        for flavour in (pathlib.PurePosixPath, pathlib.PureWindowsPath):
+            with mock.patch.object(saves, "Path", flavour):
+                for b in bad:
+                    with self.assertRaises(ValueError, msg=(flavour.__name__, b)):
+                        saves._safe_rel(b)
+                for ok in ("a.v3", "sub/b.v3", "my save (2).v3"):
+                    self.assertEqual(str(saves._safe_rel(ok)).replace("\\", "/"), ok)
+
     @unittest.skipIf(os.name == "nt", "needs symlink rights on Windows")
     def test_links_are_never_followed(self):
         outside = self.r / "outside"

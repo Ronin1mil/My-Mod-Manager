@@ -1441,7 +1441,8 @@ document.addEventListener('click', guard(async e => {
     activateQ = activateQ.then(() => api(`playsets/${id}/activate`, {}), () => api(`playsets/${id}/activate`, {}));
     await activateQ; return analyse();
   }
-  if (ds.tab) { tab = ds.tab; render(); await enterTab(); }
+  const tb = t.closest('#tabs [data-tab]');   // a tab holds an icon, a label and a count: a click on any of them counts
+  if (tb) { tab = tb.dataset.tab; render(); await enterTab(); return; }
   if (ds.f) { flt = ds.f; render(); }
   const pick = t.closest('[data-sel]');   // a picture's tile holds an image inside it
   if (pick) { const id = pick.dataset.sel; sel = sel === id ? null : id; render(); }

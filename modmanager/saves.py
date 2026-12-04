@@ -191,8 +191,15 @@ def list_files(folder, limit=MAX_LISTED):
 
 
 def _safe_rel(rel):
-    p = Path(str(rel))
-    if p.is_absolute() or p.anchor or not p.parts or ".." in p.parts or p.drive or str(rel).startswith(("/", "\\")):
+    """A path inside the source folder, as the page sent it. Refused by the rules of Windows AND of POSIX, whichever
+    this runs on: "C:/x" and "..\\x" are ordinary names on Linux but leave the folder on Windows."""
+    from pathlib import PurePosixPath, PureWindowsPath
+    text = str(rel)
+    p = Path(text)
+    for q in (PurePosixPath(text), PureWindowsPath(text)):
+        if q.is_absolute() or q.anchor or q.drive or not q.parts or ".." in q.parts:
+            raise ValueError(f"Not a save file in that folder: {rel}")
+    if text.startswith(("/", "\\")):
         raise ValueError(f"Not a save file in that folder: {rel}")
     return p
 
