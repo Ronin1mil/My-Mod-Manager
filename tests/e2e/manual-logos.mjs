@@ -7,12 +7,13 @@ import os from 'node:os';
 import net from 'node:net';
 import path from 'node:path';
 import assert from 'node:assert/strict';
+import { PY } from './stub.mjs';
 const { chromium } = createRequire(import.meta.url)('playwright');
 const freePort = () => new Promise((res, rej) => { const s = net.createServer(); s.listen(0, '127.0.0.1', () => { const p = s.address().port; s.close(() => res(p)); }); s.on('error', rej); });
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'modmanager-logos-'));
 const port = await freePort(), base = `http://127.0.0.1:${port}`;
 const shot = async (page, n) => { if (process.env.SHOTS) await page.screenshot({ path: path.join(process.env.SHOTS, n + '.png') }); };
-const server = spawn('python3', ['-m', 'modmanager', '--no-browser', '--port', String(port)],
+const server = spawn(PY, ['-m', 'modmanager', '--no-browser', '--port', String(port)],
   { env: { ...process.env, MODMANAGER_CONFIG_DIR: path.join(root, 'cfg'), MODMANAGER_LOG_DIR: path.join(root, 'log'), HOME: root, USERPROFILE: root, APPDATA: root }, stdio: 'inherit' });
 let browser;
 try {

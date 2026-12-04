@@ -9,14 +9,15 @@ import path from 'node:path';
 import assert from 'node:assert/strict';
 import { seed } from './seed.mjs';
 
+import { PY } from './stub.mjs';
 const { chromium } = createRequire(import.meta.url)('playwright');
 const freePort = () => new Promise((res, rej) => { const s = net.createServer(); s.listen(0, '127.0.0.1', () => { const p = s.address().port; s.close(() => res(p)); }); s.on('error', rej); });
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'modmanager-rnw-'));
 const write = (p, t) => { fs.mkdirSync(path.dirname(p), { recursive: true }); fs.writeFileSync(p, t); };
-const code = execFileSync('python3', ['-c', 'from tests.test_rnw import CODE; print(CODE)'], { encoding: 'utf8' }).trim();
+const code = execFileSync(PY, ['-c', 'from tests.test_rnw import CODE; print(CODE)'], { encoding: 'utf8' }).trim();
 const stub = path.resolve('tests/rnwstub.py');
 const rnworld = path.join(root, 'island.rnworld');   // a map file like the one Random New World exports
-execFileSync('python3', ['-c', 'import sys; from tests.test_rnw import make_rnworld, make_code; make_rnworld(sys.argv[1], code=make_code(5, 11))', rnworld]);
+execFileSync(PY, ['-c', 'import sys; from tests.test_rnw import make_rnworld, make_code; make_rnworld(sys.argv[1], code=make_code(5, 11))', rnworld]);
 
 const game = path.join(root, 'game'), user = path.join(root, 'user'), ws = path.join(root, 'ws');
 write(path.join(game, 'game/in_game/x.txt'), 'x');
@@ -33,7 +34,7 @@ fs.chmodSync(path.join(gen, 'rnw.cmd'), 0o755);
 write(path.join(root, 'worlds.json'), '[]');
 
 const port = await freePort(), base = `http://127.0.0.1:${port}`;
-const server = spawn('python3', ['-m', 'modmanager', '--game', 'eu5', '--game-dir', game, '--user-dir', user, '--workshop-dir', ws, '--no-browser', '--port', String(port)],
+const server = spawn(PY, ['-m', 'modmanager', '--game', 'eu5', '--game-dir', game, '--user-dir', user, '--workshop-dir', ws, '--no-browser', '--port', String(port)],
   { env: { ...process.env, MODMANAGER_FETCH_LOGOS: '0', MODMANAGER_AUTO_IMPORT: '0', MODMANAGER_CONFIG_DIR: path.join(root, 'cfg'), MODMANAGER_LOG_DIR: path.join(root, 'log'), BROWSER: 'true',
     RNW_STUB_MODS: path.join(user, 'mod'), RNW_STUB_WORLDS: path.join(root, 'worlds.json'), RNW_STUB_CODE: code }, stdio: 'inherit' });
 let browser;

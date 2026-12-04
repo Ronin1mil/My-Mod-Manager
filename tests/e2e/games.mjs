@@ -9,6 +9,7 @@ import path from 'node:path';
 import assert from 'node:assert/strict';
 import { seed } from './seed.mjs';
 
+import { PY } from './stub.mjs';
 const { chromium } = createRequire(import.meta.url)('playwright');
 const freePort = () => new Promise((res, rej) => { const s = net.createServer(); s.listen(0, '127.0.0.1', () => { const p = s.address().port; s.close(() => res(p)); }); s.on('error', rej); });
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'modmanager-games-'));
@@ -36,7 +37,7 @@ for (const [id, g] of Object.entries(GAMES)) {
 
 const port = await freePort();
 const base = `http://127.0.0.1:${port}`;
-const server = spawn('python3', ['-m', 'modmanager', '--no-browser', '--port', String(port)],
+const server = spawn(PY, ['-m', 'modmanager', '--no-browser', '--port', String(port)],
   { env: { ...process.env, MODMANAGER_FETCH_LOGOS: '0', MODMANAGER_CONFIG_DIR: path.join(root, 'cfg'), BROWSER: 'true', HOME: path.join(root, 'home') }, stdio: 'inherit' });
 let browser;
 try {

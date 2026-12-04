@@ -5,3 +5,4 @@ node_modules/
 dist/
 build/
 *.spec
+ci-local-errors.log

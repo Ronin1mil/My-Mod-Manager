@@ -8,6 +8,7 @@ import path from 'node:path';
 import assert from 'node:assert/strict';
 import { seed } from './seed.mjs';
 
+import { PY } from './stub.mjs';
 const { chromium } = createRequire(import.meta.url)('playwright');
 const freePort = () => new Promise((res, rej) => { const s = net.createServer(); s.listen(0, '127.0.0.1', () => { const p = s.address().port; s.close(() => res(p)); }); s.on('error', rej); });
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'modmanager-undo-'));
@@ -18,7 +19,7 @@ for (const f of ['A', 'B', 'C']) {
   write(path.join(user, 'mod', f, '.metadata/metadata.json'), JSON.stringify({ name: f, version: '1' }));
   write(path.join(user, 'mod', `${f}.mod`), `name="${f}"\npath="mod/${f}"\n`);
 }
-const server = spawn('python3', ['-m', 'modmanager', '--game', 'vic3', '--user-dir', user, '--workshop-dir', path.join(root, 'none'),
+const server = spawn(PY, ['-m', 'modmanager', '--game', 'vic3', '--user-dir', user, '--workshop-dir', path.join(root, 'none'),
   '--game-version', '1.7.6', '--no-browser', '--port', String(port)],
   { env: { ...process.env, MODMANAGER_FETCH_LOGOS: '0', MODMANAGER_CONFIG_DIR: path.join(root, 'cfg') }, stdio: 'inherit' });
 const base = `http://127.0.0.1:${port}`;

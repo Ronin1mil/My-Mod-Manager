@@ -9,6 +9,7 @@ import path from 'node:path';
 import assert from 'node:assert/strict';
 import { seed } from './seed.mjs';
 
+import { PY } from './stub.mjs';
 const { chromium } = createRequire(import.meta.url)('playwright');
 const freePort = () => new Promise((res, rej) => { const s = net.createServer(); s.listen(0, '127.0.0.1', () => { const p = s.address().port; s.close(() => res(p)); }); s.on('error', rej); });
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'modmanager-order-'));
@@ -26,7 +27,7 @@ write(path.join(user, 'mod/C/common/goods/x.txt'), 'g = { }');
 for (const f of ['x.txt', 'a.txt', 'b.txt', 'c.txt', 'd.txt', 'e.txt']) write(path.join(user, 'mod/D/common/goods', f), 'g = { }');
 // a game log that names mod C twice, for Crash help
 write(path.join(user, 'logs/error.log'), '[12:00:01][a.cpp:1]: Error: bad token in file: mod/C/common/goods/x.txt line: 3\n[12:00:02][a.cpp:1]: Error: bad value in file: mod/C/common/goods/y.txt line: 9\n[12:00:03][b.cpp:2]: EXCEPTION_ACCESS_VIOLATION at 0x1\n');
-const server = spawn('python3', ['-m', 'modmanager', '--game', 'vic3', '--user-dir', user, '--workshop-dir', path.join(root, 'none'),
+const server = spawn(PY, ['-m', 'modmanager', '--game', 'vic3', '--user-dir', user, '--workshop-dir', path.join(root, 'none'),
   '--game-version', '1.7.6', '--no-browser', '--port', String(port)],
   { env: { ...process.env, MODMANAGER_FETCH_LOGOS: '0', MODMANAGER_CONFIG_DIR: path.join(root, 'cfg') }, stdio: 'inherit' });
 const base = `http://127.0.0.1:${port}`;

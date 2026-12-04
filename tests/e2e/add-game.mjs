@@ -8,6 +8,7 @@ import net from 'node:net';
 import path from 'node:path';
 import assert from 'node:assert/strict';
 
+import { PY } from './stub.mjs';
 const { chromium } = createRequire(import.meta.url)('playwright');
 const freePort = () => new Promise((res, rej) => { const s = net.createServer(); s.listen(0, '127.0.0.1', () => { const p = s.address().port; s.close(() => res(p)); }); s.on('error', rej); });
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'modmanager-addgame-'));
@@ -15,7 +16,7 @@ const port = await freePort();
 const base = `http://127.0.0.1:${port}`;
 const cfg = path.join(root, 'cfg');
 const write = (p, t) => { fs.mkdirSync(path.dirname(p), { recursive: true }); fs.writeFileSync(p, t); };
-const server = spawn('python3', ['-m', 'modmanager', '--game', 'ck3', '--user-dir', path.join(root, 'ck3user'), '--workshop-dir', path.join(root, 'none'), '--no-browser', '--port', String(port)],
+const server = spawn(PY, ['-m', 'modmanager', '--game', 'ck3', '--user-dir', path.join(root, 'ck3user'), '--workshop-dir', path.join(root, 'none'), '--no-browser', '--port', String(port)],
   { env: { ...process.env, MODMANAGER_FETCH_LOGOS: '0', MODMANAGER_AUTO_IMPORT: '0', MODMANAGER_CONFIG_DIR: cfg, MODMANAGER_LOG_DIR: path.join(root, 'log') }, stdio: 'inherit' });
 let browser;
 try {

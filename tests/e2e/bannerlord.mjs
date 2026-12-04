@@ -9,6 +9,7 @@ import path from 'node:path';
 import assert from 'node:assert/strict';
 import { seed } from './seed.mjs';
 
+import { PY, stubProgram } from './stub.mjs';
 const { chromium } = createRequire(import.meta.url)('playwright');
 const freePort = () => new Promise((res, rej) => { const s = net.createServer(); s.listen(0, '127.0.0.1', () => { const p = s.address().port; s.close(() => res(p)); }); s.on('error', rej); });
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'modmanager-bannerlord-'));
@@ -24,9 +25,13 @@ write(path.join(game, 'Modules/BigOverhaul/SubModule.xml'), mod('BigOverhaul', '
 const exe = path.join(game, 'bin/Win64_Shipping_Client/Bannerlord.exe');
 write(exe, `#!/bin/sh\nprintf '%s\\n' "$@" > "${root}/args.txt"\n`);
 fs.chmodSync(exe, 0o755);
+// Windows starts only real programs, so there the game is a .cmd stand-in given with --game-exe (the .exe above still marks the folder)
+const winExe = process.platform === 'win32'
+  ? ['--game-exe', stubProgram(path.join(root, 'stub/bannerlord'), `import sys\nopen(${JSON.stringify(path.join(root, 'args.txt'))},"w",newline="").write("".join(a+"\\n" for a in sys.argv[1:]))\n`)]
+  : [];
 const port = await freePort(), base = `http://127.0.0.1:${port}`;
-const server = spawn('python3', ['-m', 'modmanager', '--game', 'bannerlord', '--game-dir', game, '--user-dir', path.join(root, 'docs'),
-  '--workshop-dir', path.join(root, 'ws'), '--no-browser', '--port', String(port)],
+const server = spawn(PY, ['-m', 'modmanager', '--game', 'bannerlord', '--game-dir', game, '--user-dir', path.join(root, 'docs'),
+  '--workshop-dir', path.join(root, 'ws'), ...winExe, '--no-browser', '--port', String(port)],
   { env: { ...process.env, MODMANAGER_FETCH_LOGOS: '0', MODMANAGER_AUTO_IMPORT: '0', MODMANAGER_CONFIG_DIR: path.join(root, 'cfg'), MODMANAGER_LOG_DIR: path.join(root, 'log'), BROWSER: 'true' }, stdio: 'inherit' });
 let browser;
 try {

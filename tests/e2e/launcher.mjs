@@ -8,6 +8,7 @@ import net from 'node:net';
 import path from 'node:path';
 import assert from 'node:assert/strict';
 
+import { PY } from './stub.mjs';
 const { chromium } = createRequire(import.meta.url)('playwright');
 const freePort = () => new Promise((res, rej) => { const s = net.createServer(); s.listen(0, '127.0.0.1', () => { const p = s.address().port; s.close(() => res(p)); }); s.on('error', rej); });
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'modmanager-launcher-'));
@@ -16,7 +17,7 @@ const write = (p, t) => { fs.mkdirSync(path.dirname(p), { recursive: true }); fs
 for (const [id, name] of [['111', 'Alpha'], ['222', 'Beta']]) write(path.join(ws, id, '.metadata/metadata.json'), JSON.stringify({ name, version: '1' }));
 const dbfile = path.join(user, 'launcher-v2.sqlite');
 fs.mkdirSync(user, { recursive: true });
-const r = spawnSync('python3', ['-c', `
+const r = spawnSync(PY, ['-c', `
 import sqlite3, sys
 c = sqlite3.connect(sys.argv[1])
 c.execute("CREATE TABLE playsets (id TEXT PRIMARY KEY, name TEXT, isActive INTEGER, isRemoved INTEGER)")
@@ -30,7 +31,7 @@ c.commit()
 assert.equal(r.status, 0, String(r.stderr));
 const start = async (autoImport) => {
   const port = await freePort();
-  const server = spawn('python3', ['-m', 'modmanager', '--game', 'ck3', '--user-dir', user, '--workshop-dir', ws, '--no-browser', '--port', String(port)],
+  const server = spawn(PY, ['-m', 'modmanager', '--game', 'ck3', '--user-dir', user, '--workshop-dir', ws, '--no-browser', '--port', String(port)],
     { env: { ...process.env, MODMANAGER_FETCH_LOGOS: '0', MODMANAGER_AUTO_IMPORT: autoImport ? '1' : '0', MODMANAGER_CONFIG_DIR: cfg, MODMANAGER_LOG_DIR: path.join(root, 'log') }, stdio: 'inherit' });
   for (let i = 0; i < 50; i++) { try { await fetch(`http://127.0.0.1:${port}/api/games`); break; } catch { await new Promise(r => setTimeout(r, 100)); } }
   return { server, base: `http://127.0.0.1:${port}` };

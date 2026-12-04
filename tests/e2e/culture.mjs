@@ -10,6 +10,7 @@ import path from 'node:path';
 import assert from 'node:assert/strict';
 import { seed } from './seed.mjs';
 
+import { PY, stubProgram } from './stub.mjs';
 const { chromium } = createRequire(import.meta.url)('playwright');
 const freePort = () => new Promise((res, rej) => { const s = net.createServer(); s.listen(0, '127.0.0.1', () => { const p = s.address().port; s.close(() => res(p)); }); s.on('error', rej); });
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'modmanager-ce-'));
@@ -25,9 +26,7 @@ const ws = path.join(steam, 'workshop/content/1158310');
 const user = path.join(root, 'user');
 write(path.join(game, 'game/common/traits/00_traits.txt'), 'brave = { }\n');
 write(path.join(game, 'launcher/launcher-settings.json'), JSON.stringify({ rawVersion: '1.15.1' }));
-const exe = path.join(game, 'start.sh');
-write(exe, `#!/usr/bin/env python3\nimport json,os,sys\nd=os.path.dirname(os.path.abspath(__file__))\njson.dump({"args":sys.argv[1:],"load":json.load(open(os.path.join(os.environ["STUB_USER"],"dlc_load.json")))},open(os.path.join(d,"record.json"),"w"))\n`);
-fs.chmodSync(exe, 0o755);
+const exe = stubProgram(path.join(game, 'start.sh'), `import json,os,sys\nd=os.path.dirname(os.path.abspath(__file__))\njson.dump({"args":sys.argv[1:],"load":json.load(open(os.path.join(os.environ["STUB_USER"],"dlc_load.json")))},open(os.path.join(d,"record.json"),"w"))\n`);
 fs.mkdirSync(user, { recursive: true });
 
 const MODS = [  // real Workshop ids and titles (checked against Steam's API); dependencies as their pages state
@@ -44,7 +43,7 @@ const fakeSteamDownload = () => {
     MODS.map(m => `\t\t"${m[0]}"\n\t\t{\n\t\t\t"timeupdated"\t"1000"\n\t\t}\n`).join('') + '\t}\n}\n');
 };
 
-const server = spawn('python3', ['-m', 'modmanager', '--game', 'ck3', '--game-dir', game, '--user-dir', user, '--workshop-dir', ws,
+const server = spawn(PY, ['-m', 'modmanager', '--game', 'ck3', '--game-dir', game, '--user-dir', user, '--workshop-dir', ws,
   '--game-exe', exe, '--no-browser', '--port', String(port)],
   { env: { ...process.env, BROWSER: 'true', STUB_USER: user, MODMANAGER_FETCH_LOGOS: '0', MODMANAGER_CONFIG_DIR: path.join(root, 'cfg') }, stdio: 'inherit' });
 const get = async p => (await fetch(base + p)).json();

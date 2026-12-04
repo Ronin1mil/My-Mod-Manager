@@ -11,6 +11,7 @@ import path from 'node:path';
 import assert from 'node:assert/strict';
 import { seed } from './seed.mjs';
 
+import { PY, stubProgram } from './stub.mjs';
 const { chromium } = createRequire(import.meta.url)('playwright');
 
 const freePort = () => new Promise((res, rej) => { const s = net.createServer(); s.listen(0, '127.0.0.1', () => { const p = s.address().port; s.close(() => res(p)); }); s.on('error', rej); });
@@ -32,16 +33,17 @@ write(path.join(user, 'mod/A/common/goods/x.txt'), 'g = { }');
 write(path.join(user, 'mod/B/common/goods/x.txt'), 'g = { }');
 write(path.join(user, 'mod/A/events/e.txt'), 'namespace = a');   // a second conflict, in another folder (folder filter)
 write(path.join(user, 'mod/B/events/e.txt'), 'namespace = b');
-const exe = path.join(root, 'game/stub.sh');
-write(exe, `#!/bin/sh\nprintf '%s\\n' "$@" > "$(dirname "$0")/args.txt"\ncp "${user}/${LOADFILE}" "$(dirname "$0")/load.json"\n`);
-fs.chmodSync(exe, 0o755);
+const exe = stubProgram(path.join(root, 'game/stub.sh'),   // records its arguments (one per line), then the mod list it was given
+  `import os,shutil,sys\nd=os.path.dirname(os.path.abspath(__file__))\n` +
+  `open(os.path.join(d,"args.txt"),"w",newline="").write("".join(a+"\\n" for a in sys.argv[1:]))\n` +
+  `shutil.copy(${JSON.stringify(path.join(user, LOADFILE))},os.path.join(d,"load.json"))\n`);
 const zip = path.join(root, 'new-mod.zip');
-spawnSync('python3', ['-c', `import zipfile,sys;z=zipfile.ZipFile(sys.argv[1],'w');z.writestr('Gamma/.metadata/metadata.json',${JSON.stringify(meta('Gamma'))});z.writestr('Gamma/common/y.txt','y = {}')`, zip]);
+spawnSync(PY, ['-c', `import zipfile,sys;z=zipfile.ZipFile(sys.argv[1],'w');z.writestr('Gamma/.metadata/metadata.json',${JSON.stringify(meta('Gamma'))});z.writestr('Gamma/common/y.txt','y = {}')`, zip]);
 
 const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', 'base64');
 fs.mkdirSync(path.join(cfg, GAME), { recursive: true });
 fs.writeFileSync(path.join(cfg, GAME, 'logo.png'), png);
-const server = spawn('python3', ['-m', 'modmanager', '--game', GAME, '--user-dir', user, '--workshop-dir', path.join(root, 'none'),
+const server = spawn(PY, ['-m', 'modmanager', '--game', GAME, '--user-dir', user, '--workshop-dir', path.join(root, 'none'),
   '--game-exe', exe, '--game-version', '1.7.6', '--no-browser', '--port', String(port)],
   { env: { ...process.env, MODMANAGER_FETCH_LOGOS: '0', MODMANAGER_CONFIG_DIR: cfg }, stdio: 'inherit' });
 let browser;

@@ -7,6 +7,7 @@ import net from 'node:net';
 import path from 'node:path';
 import assert from 'node:assert/strict';
 
+import { PY } from './stub.mjs';
 const { chromium } = createRequire(import.meta.url)('playwright');
 const freePort = () => new Promise((res, rej) => { const s = net.createServer(); s.listen(0, '127.0.0.1', () => { const p = s.address().port; s.close(() => res(p)); }); s.on('error', rej); });
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'modmanager-cmp-'));
@@ -19,7 +20,7 @@ for (const [f, deps] of [['Lib', []], ['A', ['Lib']], ['B', []], ['C', []]]) {
     relationships: deps.map(d => ({ rel_type: 'dependency', display_name: d })) }));
   write(path.join(user, 'mod', `${f}.mod`), `name="${f}"\npath="mod/${f}"\n`);
 }
-const server = spawn('python3', ['-m', 'modmanager', '--game', 'vic3', '--user-dir', user, '--workshop-dir', path.join(root, 'none'),
+const server = spawn(PY, ['-m', 'modmanager', '--game', 'vic3', '--user-dir', user, '--workshop-dir', path.join(root, 'none'),
   '--no-browser', '--port', String(port)], { env: { ...process.env, MODMANAGER_FETCH_LOGOS: '0', MODMANAGER_CONFIG_DIR: path.join(root, 'cfg') }, stdio: 'inherit' });
 const post = async (p, b = {}) => { const r = await fetch(base + p, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(b) }); return r.json(); };
 const get = async p => (await fetch(base + p)).json();
