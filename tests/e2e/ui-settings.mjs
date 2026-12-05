@@ -16,7 +16,7 @@ const base = `http://127.0.0.1:${port}`;
 const user = path.join(root, 'user');
 fs.mkdirSync(path.join(user, 'mod'), { recursive: true });
 const server = spawn(PY, ['-m', 'modmanager', '--no-browser', '--port', String(port)],
-  { env: { ...process.env, MODMANAGER_FETCH_LOGOS: '0', MODMANAGER_AUTO_IMPORT: '0', MODMANAGER_CONFIG_DIR: path.join(root, 'cfg'), MODMANAGER_LOG_DIR: path.join(root, 'log'), HOME: root, USERPROFILE: root, APPDATA: root }, stdio: 'inherit' });
+  { env: { ...process.env, MODMANAGER_FETCH_LOGOS: '0', MODMANAGER_INSTALL_SCAN: '0', MODMANAGER_AUTO_IMPORT: '0', MODMANAGER_CONFIG_DIR: path.join(root, 'cfg'), MODMANAGER_LOG_DIR: path.join(root, 'log'), HOME: root, USERPROFILE: root, APPDATA: root }, stdio: 'inherit' });
 let browser;
 try {
   for (let i = 0; i < 50; i++) { try { await fetch(`${base}/api/games`); break; } catch { await new Promise(r => setTimeout(r, 100)); } }

@@ -12,7 +12,6 @@ import re
 import subprocess
 import threading
 import time
-import webbrowser
 from pathlib import Path
 
 ID_RE = re.compile(r"^\d{1,20}$")
@@ -41,7 +40,8 @@ def page_url(wid):
 
 def open_pages(ids, opener=None, delay=0.4):
     """Ask Steam to show each item's page. Returns the urls opened."""
-    opener = opener or webbrowser.open
+    if opener is None:
+        from .launch import open_url as opener   # opens nothing under BROWSER=true (tests)
     urls = []
     for wid in clean_ids(ids):
         opener(page_url(wid))

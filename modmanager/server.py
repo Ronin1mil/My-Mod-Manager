@@ -1474,11 +1474,17 @@ class Hub:
 
     # ---- which games are on this PC (start-up scan; a game that is not shows "you don't own this game") ----
     def _has_install(self, g):
-        """Found on a Steam library, or a folder set for it (Settings or --game-dir) is still an install of it. Games the
-        user added count as there. When unsure the answer is True: a game is never hidden because a check failed."""
+        """Found on a Steam library, a folder set for it (Settings or --game-dir) is still an install of it, or the game's
+        program or user folder set for it (--game-exe, --user-dir) is there. Games the user added count as there. When unsure the answer is True: a game is never hidden because a check failed."""
         if g.custom:
             return True
         try:
+            ov = self.overrides.get(g.id) or {}
+            exe = ov.get("game_exe") or (g.id in self.apps and self.apps[g.id].game_exe)
+            if exe and Path(exe).is_file():   # the user pointed the app at the game's program (--game-exe)
+                return True
+            if ov.get("user_dir") and Path(ov["user_dir"]).is_dir():   # or at its user folder (--user-dir): set up by hand
+                return True
             gd = (self.overrides.get(g.id) or {}).get("game_dir")
             if not gd and g.id in self.apps:
                 gd = self.apps[g.id].game_root
@@ -2744,7 +2750,8 @@ def serve(port=8765, open_browser=True, overrides=None, initial_game=None, windo
     perflog.log(f"=== {APP_NAME} {__version__}{' nightly build ' + BUILD if BUILD else ''} starting (pid {os.getpid()}, "
                 f"{'packaged' if selfupdate.frozen() else 'python edition' if selfupdate.pyz_path() else 'from source'}, port {port})")
     hub = Hub(overrides=overrides)
-    hub.start_install_scan()   # which games are on this PC, ready by the time the page asks for the game list
+    if os.environ.get("MODMANAGER_INSTALL_SCAN") != "0":   # browser tests about other things turn it off: every game opens
+        hub.start_install_scan()   # which games are on this PC, ready by the time the page asks for the game list
     hub.sync_delay = 0.4       # CK3 / Victoria 3: write the game's files just after a click is answered, not before
     hub.check_on_launch()  # no-op unless the user enabled "check for updates on launch"
     srv = None

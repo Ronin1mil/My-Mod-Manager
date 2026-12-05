@@ -17,7 +17,7 @@ const base = `http://127.0.0.1:${port}`;
 const cfg = path.join(root, 'cfg');
 const write = (p, t) => { fs.mkdirSync(path.dirname(p), { recursive: true }); fs.writeFileSync(p, t); };
 const server = spawn(PY, ['-m', 'modmanager', '--game', 'ck3', '--user-dir', path.join(root, 'ck3user'), '--workshop-dir', path.join(root, 'none'), '--no-browser', '--port', String(port)],
-  { env: { ...process.env, MODMANAGER_FETCH_LOGOS: '0', MODMANAGER_AUTO_IMPORT: '0', MODMANAGER_CONFIG_DIR: cfg, MODMANAGER_LOG_DIR: path.join(root, 'log') }, stdio: 'inherit' });
+  { env: { ...process.env, MODMANAGER_FETCH_LOGOS: '0', MODMANAGER_INSTALL_SCAN: '0', MODMANAGER_AUTO_IMPORT: '0', MODMANAGER_CONFIG_DIR: cfg, MODMANAGER_LOG_DIR: path.join(root, 'log') }, stdio: 'inherit' });
 let browser;
 try {
   for (let i = 0; i < 50; i++) { try { await fetch(`${base}/api/games`); break; } catch { await new Promise(r => setTimeout(r, 100)); } }
@@ -92,7 +92,7 @@ try {
   // remove: back to the built-in games
   await page.click('#appcfg');
   await page.click('#cg-remove');
-  await page.waitForFunction(() => document.querySelectorAll('#game option').length === 9);
+  await page.waitForFunction(() => document.querySelectorAll('#game option').length === 10);   // 9 games + "Add a game"
   assert.equal((await (await fetch(`${base}/api/games`)).json()).games.length, 9);
   assert.ok(confirms.some(m => /never touched/.test(m)));
   assert.ok(fs.existsSync(path.join(user, 'mod', 'Cool.mod')), 'the game\'s own files are never touched');

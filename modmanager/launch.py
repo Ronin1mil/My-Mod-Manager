@@ -44,6 +44,14 @@ def steam_env(game):
     return env
 
 
+def open_url(url):
+    """webbrowser.open, except when BROWSER is "true" (the browser tests and CI set it): then nothing opens, on Windows
+    too, where webbrowser would otherwise fall back to the default handler and Steam would open the link."""
+    if os.environ.get("BROWSER", "").strip().lower() == "true":
+        return False
+    return webbrowser.open(url)
+
+
 def start(game, game_exe, args):
     """Spawn the game directly when an executable is configured, otherwise go through Steam."""
     if game_exe:
@@ -52,5 +60,5 @@ def start(game, game_exe, args):
             raise ValueError(f"Game executable not found: {exe}")
         subprocess.Popen([str(exe), *args], cwd=str(exe.parent), close_fds=True, env=steam_env(game))
         return {"via": "exe"}
-    webbrowser.open(steam_url(game, args))
+    open_url(steam_url(game, args))
     return {"via": "steam"}

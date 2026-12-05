@@ -133,6 +133,21 @@ class Installs(unittest.TestCase):
             self.assertEqual(hub.scan_installs(), {"wrsr": True, "ck3": False})
         self.assertEqual(hub.index()["installed"], {"wrsr": True, "ck3": False})
 
+    def test_a_set_game_program_counts_as_installed(self):
+        from modmanager.server import Hub
+        from modmanager.store import GlobalSettings
+        exe = Path(self.tmp.name) / "game" / "ck3.exe"
+        exe.parent.mkdir()
+        exe.write_bytes(b"x")
+        hub = Hub(gamelist=[G, games.CK3], settings=GlobalSettings(Path(self.tmp.name) / "g.json"),
+                  overrides={"ck3": {"game_exe": str(exe)}, "wrsr": {"game_exe": str(exe.with_name("gone.exe"))}})
+        with mock.patch("modmanager.detect.detect_all", return_value=[]):
+            self.assertEqual(hub.scan_installs(), {"wrsr": False, "ck3": True})   # a program that is not there does not count
+        hub = Hub(gamelist=[G, games.CK3], settings=GlobalSettings(Path(self.tmp.name) / "g.json"),
+                  overrides={"ck3": {"user_dir": str(exe.parent)}, "wrsr": {"user_dir": str(exe.parent / "nope")}})
+        with mock.patch("modmanager.detect.detect_all", return_value=[]):
+            self.assertEqual(hub.scan_installs(), {"wrsr": False, "ck3": True})   # a set user folder counts the same way
+
 
 class Apply(unittest.TestCase):
     def setUp(self):
@@ -284,3 +299,17 @@ class App(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class OpenUrl(unittest.TestCase):
+    def test_browser_true_opens_nothing_on_any_system(self):
+        from modmanager import launch, workshop
+        with mock.patch.dict(os.environ, {"BROWSER": "true"}), mock.patch.object(launch.webbrowser, "open") as op:
+            self.assertFalse(launch.open_url("steam://run/1"))
+            launch.start(games.CK3, None, [])
+            workshop.open_pages(["2225801301"], delay=0)
+            op.assert_not_called()
+        with mock.patch.dict(os.environ, {"BROWSER": ""}), mock.patch.object(launch.webbrowser, "open", return_value=True) as op:
+            self.assertTrue(launch.open_url("steam://run/1"))
+            workshop.open_pages(["2225801301"], delay=0)
+            self.assertEqual(op.call_count, 2)

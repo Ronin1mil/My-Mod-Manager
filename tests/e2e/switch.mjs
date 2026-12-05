@@ -22,7 +22,7 @@ const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR
 fs.mkdirSync(path.join(root, 'cfg/ck3'), { recursive: true });
 fs.writeFileSync(path.join(root, 'cfg/ck3/logo.png'), png);
 const server = spawn(PY, ['-m', 'modmanager', '--no-browser', '--port', String(port)],
-  { env: { ...process.env, MODMANAGER_FETCH_LOGOS: '0', MODMANAGER_CONFIG_DIR: path.join(root, 'cfg'), MODMANAGER_LOG_DIR: logs, HOME: root, USERPROFILE: root, APPDATA: root, XDG_DATA_HOME: root }, stdio: 'inherit' });
+  { env: { ...process.env, MODMANAGER_FETCH_LOGOS: '0', MODMANAGER_INSTALL_SCAN: '0', MODMANAGER_CONFIG_DIR: path.join(root, 'cfg'), MODMANAGER_LOG_DIR: logs, HOME: root, USERPROFILE: root, APPDATA: root, XDG_DATA_HOME: root }, stdio: 'inherit' });
 let browser;
 try {
   for (let i = 0; i < 50; i++) { try { await fetch(`${base}/api/games`); break; } catch { await new Promise(r => setTimeout(r, 100)); } }

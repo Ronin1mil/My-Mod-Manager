@@ -38,7 +38,7 @@ for (const [id, g] of Object.entries(GAMES)) {
 const port = await freePort();
 const base = `http://127.0.0.1:${port}`;
 const server = spawn(PY, ['-m', 'modmanager', '--no-browser', '--port', String(port)],
-  { env: { ...process.env, MODMANAGER_FETCH_LOGOS: '0', MODMANAGER_CONFIG_DIR: path.join(root, 'cfg'), BROWSER: 'true', HOME: path.join(root, 'home') }, stdio: 'inherit' });
+  { env: { ...process.env, MODMANAGER_FETCH_LOGOS: '0', MODMANAGER_INSTALL_SCAN: '0', MODMANAGER_CONFIG_DIR: path.join(root, 'cfg'), BROWSER: 'true', HOME: path.join(root, 'home') }, stdio: 'inherit' });
 let browser;
 try {
   for (let i = 0; i < 50; i++) { try { await fetch(`${base}/api/games`); break; } catch { await new Promise(r => setTimeout(r, 100)); } }
@@ -76,7 +76,11 @@ try {
     assert.equal((await names()).length, 3);
 
     // build a playset, check conflicts use this game's script folders, press Play
-    for (const mid of ['local:Add', 'local:Lib', 'ws:999']) await page.click(`[data-add="${mid}"]`);
+    for (const mid of ['local:Add', 'local:Lib', 'ws:999']) {
+      await page.click(`[data-add="${mid}"]`);
+      const ask = await page.waitForSelector('#dlg[open] #dep-only', { timeout: 1000 }).catch(() => null);   // Addon needs Core: the app asks
+      if (ask) { await ask.click(); await page.waitForFunction(() => !document.getElementById('dlg').open); }
+    }
     await page.click('[data-tab=order]');
     await page.waitForFunction(() => document.querySelectorAll('#view :is(.row,.mc)').length === 3);
     const order = await names();
@@ -84,6 +88,8 @@ try {
     await page.click('[data-tab=conflicts]');
     await page.waitForSelector(`text=${g.defs}: t`);
     await page.click('#launch');
+    const saves = await page.waitForSelector('#dlg[open] #sm-go', { timeout: 3000 }).catch(() => null);
+    if (saves) await saves.click();   // Victoria 3: the first Play of a playset asks where its saves come from
     await page.waitForSelector(`text=started ${g.name}`);
     const f = path.join(g.user, g.load);
     for (let i = 0; i < 30 && !fs.existsSync(f); i++) await new Promise(r => setTimeout(r, 100));
