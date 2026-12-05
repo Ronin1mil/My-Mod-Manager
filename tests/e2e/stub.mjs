@@ -1,4 +1,5 @@
 // Shared by the browser tests so they also run on Windows (tools/ci_local.py), not only on CI's Linux.
+import './ci-annotate.mjs';   // on GitHub Actions: a failing test's error also shows as an annotation
 import fs from 'node:fs';
 import path from 'node:path';
 
