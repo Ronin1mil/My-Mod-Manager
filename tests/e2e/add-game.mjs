@@ -52,7 +52,7 @@ try {
   await page.click('#gf-save');
   await page.waitForFunction(() => document.getElementById('gf-msg').textContent.length > 0);
   assert.match(await page.textContent('#gf-msg'), /plain folder name/);
-  assert.equal((await (await fetch(`${base}/api/games`)).json()).games.length, 8);
+  assert.equal((await (await fetch(`${base}/api/games`)).json()).games.length, 9);
   await page.fill('#gf-install_marker', 'common');
   await page.fill('#gf-user_dir_name', 'Crusader Kings II');
   await page.click('#gf-save');
@@ -93,7 +93,7 @@ try {
   await page.click('#appcfg');
   await page.click('#cg-remove');
   await page.waitForFunction(() => document.querySelectorAll('#game option').length === 9);
-  assert.equal((await (await fetch(`${base}/api/games`)).json()).games.length, 8);
+  assert.equal((await (await fetch(`${base}/api/games`)).json()).games.length, 9);
   assert.ok(confirms.some(m => /never touched/.test(m)));
   assert.ok(fs.existsSync(path.join(user, 'mod', 'Cool.mod')), 'the game\'s own files are never touched');
   assert.deepEqual(errors, []);

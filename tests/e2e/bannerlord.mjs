@@ -52,9 +52,14 @@ try {
   assert.deepEqual(await page.locator('#view .nm').allTextContents(), ['Native', 'SandBoxCore', 'CustomBattle', 'Sandbox', 'StoryMode']);
 
   // add the overhaul BEFORE its dependency: auto-sort fixes the order
+  const addOnly = async sel => {   // add a mod; if it needs others the app asks first: take only this mod
+    await page.click(sel);
+    const ask = await page.waitForSelector('#dlg[open] #dep-only', { timeout: 1000 }).catch(() => null);
+    if (ask) { await ask.click(); await page.waitForFunction(() => !document.getElementById('dlg').open); }
+  };
   await page.click('[data-tab=library]');
-  await page.click('[data-add="local:BigOverhaul"]');
-  await page.click('[data-add="local:Bannerlord.Harmony"]');
+  await addOnly('[data-add="local:BigOverhaul"]');
+  await addOnly('[data-add="local:Bannerlord.Harmony"]');
   await page.click('[data-tab=order]');
   await page.waitForFunction(() => document.querySelectorAll('#view .nm').length === 7);
   const names = await page.locator('#view .nm').allTextContents();

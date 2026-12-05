@@ -67,6 +67,10 @@ try {
   // Library: add Alpha only -> dependency problem with one-click fix
   await page.click('[data-tab=library]');
   await page.click('[data-add="local:A"]');
+  await page.waitForSelector('#dlg[open] #dep-only');   // Alpha needs Beta: the app asks first; take only Alpha
+  assert.match(await page.textContent('#dlg h2'), /needs other mods/);
+  await page.click('#dep-only');
+  await page.waitForFunction(() => !document.getElementById('dlg').open);
   await page.click('[data-tab=problems]');
   await page.waitForSelector('text=Alpha needs Core Library');
   await page.click('[data-fix=enable]');
@@ -115,6 +119,8 @@ try {
 
   // Play: stub game receives exactly the profile's args and mod list
   await page.click('#launch');
+  const ask = await page.waitForSelector('#dlg[open] #sm-go', { timeout: 3000 }).catch(() => null);
+  if (ask) await ask.click();   // first Play of a playset with its own saves: the app may ask once
   await page.waitForSelector(`text=started ${NAME}`);
   for (let i = 0; i < 50 && !fs.existsSync(path.join(root, 'game/load.json')); i++) await new Promise(r => setTimeout(r, 100));
   assert.equal(fs.readFileSync(path.join(root, 'game/args.txt'), 'utf8'), '-debug_mode\n');

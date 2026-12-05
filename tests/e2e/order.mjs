@@ -64,9 +64,14 @@ try {
   };
   const closeReport = async () => { await page.click('#srt-ok'); await page.waitForFunction(() => !document.getElementById('dlg').open); };
 
+  const addOnly = async sel => {   // add a mod; if it needs others the app asks first: take only this mod
+    await page.click(sel);
+    const ask = await page.waitForSelector('#dlg[open] #dep-only', { timeout: 1000 }).catch(() => null);
+    if (ask) { await ask.click(); await page.waitForFunction(() => !document.getElementById('dlg').open); }
+  };
   // --- auto-sort ON: adding in a bad order always yields a valid order
   await page.click('[data-tab=library]');
-  for (const id of ['B', 'D', 'A', 'C', 'Lib']) await page.click(`[data-add="local:${id}"]`);
+  for (const id of ['B', 'D', 'A', 'C', 'Lib']) await addOnly(`[data-add="local:${id}"]`);
   await page.click('[data-tab=order]');
   await page.waitForFunction(() => document.querySelectorAll('#view .row').length === 5);
   await waitOrder((await apiOrder()).map(id => id));   // the list shows what the server holds (a redraw may still be waiting for the click to finish)
@@ -101,7 +106,7 @@ try {
   await page.uncheck('[data-wc=wrong_order]');
   await page.click('#w-close');
   await page.waitForSelector('text=hidden by your warning settings');
-  assert.equal(await page.locator('text=B must load after A').count(), 0);
+  assert.equal(await page.locator('text=B must load after A >> visible=true').count(), 0);   // (a hidden hover tooltip may still hold old text)
   await page.click('#warn-cfg'); await page.click('#w-all'); await page.click('#w-close');
   await page.waitForSelector('text=B must load after A');
 
@@ -244,13 +249,15 @@ try {
   await page.click('#new');
   await page.waitForSelector('#np-name');
   assert.equal(await page.isChecked('[name=sv-mode][value=own]'), true, 'a new playset starts with no saves by default');
+  // Victoria 3 always keeps a save folder per playset (Play asks where its saves come from), so there is no
+  // "Use my existing saves" choice here
+  assert.equal(await page.locator('[name=sv-mode][value=shared]').count(), 0);
   await page.fill('#np-name', 'Second');
-  await page.check('[name=sv-mode][value=shared]');
   await page.press('#np-name', 'Enter');
   await page.waitForSelector('#title:has-text("Second")');
   assert.equal(await page.locator('#view .row').count(), 0);
   const second = (await (await fetch(`${base}/api/vic3/state`)).json()).playsets.find(p => p.name === 'Second');
-  assert.equal(second.separate_saves, false, 'Use my existing saves was chosen');
+  assert.equal(second.separate_saves, true, 'its own saves');
 
   // a folder of its own choosing: the path box shows with that option, an empty one is refused, Playset settings keeps it
   const chosen = path.join(root, 'my saves');

@@ -88,7 +88,12 @@ try {
   let asked = '';
   page.on('dialog', d => { asked = d.message(); d.accept(); });
   await page.click('[data-tab=order]');
+  const passSaves = async () => {   // first Play of a playset with its own saves: the app may ask once
+    const ask = await page.waitForSelector('#dlg[open] #sm-go', { timeout: 3000 }).catch(() => null);
+    if (ask) { await page.check('#sm-noask'); await ask.click(); }   // once is enough for this test
+  };
   await page.click('#launch');
+  await passSaves();
   await page.waitForSelector('#toast.on:has-text("started")');
   assert.match(asked, /1\.7/);
   assert.equal(bodies.length, 2);
