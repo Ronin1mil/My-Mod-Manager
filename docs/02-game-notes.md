@@ -71,6 +71,29 @@ Not done for these games: the Paradox launcher's database is only read (Import),
 ## Mount & Blade II: Bannerlord (`bannerlord`)
 Not a Paradox game: modules with a `SubModule.xml`, started with a module list, no load file, no conflict analysis. Everything is in [17-bannerlord.md](17-bannerlord.md).
 
+## Workers & Resources: Soviet Republic (`wrsr`)
+Not a Paradox game. Code: `modmanager/wrsr.py`, kind `"wrsr"` in `games.py`, `_launch_wrsr` in `server.py`.
+
+Seen on a real install (Steam app 784150, `steamapps/common/SovietRepublic`):
+- The game keeps **everything in its install folder**. A first start wrote `media_soviet/config.ini` (copied from `config_default.ini`), `log.html` at the install root and `media_soviet/save_cloud/steam_autocloud.vdf`. Nothing in Documents, AppData or LocalAppData. So the app's "user folder" for this game is `<install>/media_soviet`.
+- Install marker: `media_soviet/shaders_d3d11`. The game version is not written anywhere the app reads (shown as unknown).
+- Steam offers launch options for 64-bit "Win 8.1/10" (DirectX 11.1) and "Win 7" (DirectX 11). `config.ini` has `$INT DIRECTX11 1`. Play goes through `steam://run/784150`, so Steam still shows that choice.
+
+From community posts, **[verify]** once mods are subscribed:
+- Local mods are folders in `media_soviet/workshop_wip`, each with a `workshopconfig.ini` (`$ITEM_ID`, `$ITEM_TYPE`, `$ITEM_NAME`, ... `$END`). Workshop items are in `steamapps/workshop/content/784150/<id>` with the same layout.
+- The game loads every `workshop_wip` folder and every subscribed Workshop item. It has no list of enabled mods. In-game, Workshop → Subscribed Items has one "Disable subscribed items" box for all of them.
+
+What the app does:
+- Mods: `local:<folder>` for `workshop_wip` (and parked) folders, `ws:<id>` for Workshop items. Name and type come from `workshopconfig.ini`, else the folder name.
+- Play moves the playset's switched-off local mods to `media_soviet/workshop_wip_ronin_off` (the game does not read it) and switched-on ones back. It never overwrites, and only moves folders directly inside those two folders. A folder it cannot move (a file is open) is left where it is and noted in the game log.
+- Workshop items, one by one: when the playset has some off, Play sets `$INT DISABLESUBSCRIBED 1` in `media_soviet/config.ini` (the "Disable subscribed items" box; only that value changes, bytes and line ends kept) and makes a directory junction `workshop_wip/<id>` → `steamapps/workshop/content/784150/<id>` for each item the playset has on, so the game reads those as local items. Nothing is copied or downloaded; Steam still updates the items. With every item on, the flag goes back to 0 and the junctions are removed. Only junctions pointing at a `…/784150/<id>` folder of the same id are removed, with `rmdir` (the link only, never what it points to). A real folder already named `<id>` is left alone and noted. The scan does not list the junctions as local mods. **To confirm in game:** items load from the junctions, saves made with subscribed items still open.
+- Real `workshopconfig.ini` (seen in 49+ subscribed items): `$ITEM_TYPE WORKSHOP_ITEMTYPE_BUILDING` (also `_BUILDINGSKIN`, `_VEHICLE`, `_SCRIPT`, `_LANDSCAPE`), shown as the mod's tag. `$ITEM_DESC` is quoted over many lines with Steam `[h1]` markup. Some script items have no config at all; their name comes from README.md's first `# ` heading.
+- Dependencies (`wrsr.dependencies`), checked against every subscribed item: a skin's `$TARGET_BUILDING_SKIN <id>/<building>` lines; Workshop ids within 400 characters after "Requires" / "Requirements" / "needs" (and the Russian words) in the description; a TesmioLoader plugin (`tesmioloader/plugins/*.dll` without `tesmioloader/tesmioloader.dll`) needs TesmioLoader. Links next to "I recommend" or "can be found here" are not needs. Adding or switching on a mod that needs others asks to add them too (any game, `addWithDeps` in app.js).
+- No saves switching, no conflict analysis, no zip install or uninstall (the app says what to do instead), no launcher import.
+
+## Games not on this PC (all games)
+At start-up `Hub.start_install_scan` looks for every game (Steam libraries, a folder set in Settings, `--game-dir`); a full Rescan looks again. `/api/games` carries `installed: {id: bool}`. Picking a game that was not found shows "You don't own <game>" with the Steam store page, **Look again** (`/api/installs`) and **It is installed somewhere else** (opens it anyway, to set its folder). Play, tabs and playset buttons are hidden there. Games added in the app always count as there; a check that fails counts as there.
+
 ## Changing what is assumed
 Everything above is data (`games.py`) or one function (`store.mod_entry`). When a real-install check disagrees, fix the data, update the pinned values in `tests/test_games.py` / `tests/test_store_games.py`, set `verified=True` for that game, and update this page.
 

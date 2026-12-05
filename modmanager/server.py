@@ -17,7 +17,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 from . import APP_NAME, BUILD, __version__, backup, collections, compare, crash, detect, games as gamesmod, install, launch, order, presets, rnw, saves, scan, smartsort, update, updates
-from . import githubmods, groups as groupsmod, launcher, bootworker, pickfolder, thumbs, customgames, errorlog, gamelog, launcherdb, launchersync, perflog, selfupdate, shortcut, steamshortcut, workshop
+from . import wrsr, githubmods, gameversions, groups as groupsmod, launcher, bootworker, pickfolder, thumbs, customgames, errorlog, gamelog, launcherdb, launchersync, perflog, selfupdate, shortcut, steamshortcut, workshop
 from .library import Library
 from .paths import LOGO_TYPES, config_dir, fetch_best_logo, find_first, find_logo, game_version, launcher_exe, user_dirs, workshop_dirs
 from .store import NO_MODS_ID, GlobalSettings, Store, mod_entry, shared_to_text, text_to_shared, validate_saves_folder, write_load_file
@@ -69,6 +69,8 @@ class GameApp:
         self.lock = threading.RLock()
         self.live_sync = game.id in LIVE_SYNC
         self.last_sync = None        # what sync_game did last (shown next to Play)
+        self._sync_timer = None      # a sync_game waiting to run (request_sync with a delay)
+        self._sync_guard = threading.Lock()
         self.state_lock = None       # set by a Hub: the lock its requests hold (background work that changes state takes it)
         self.mods, self.files, self.diff = {}, {}, {}
         self.scan_gen = 0            # grows whenever the mods on disk changed: everything computed from them is then stale
@@ -113,7 +115,11 @@ class GameApp:
         self.game_root = detect.find_install_root(gd, g) if gd else None
         self.game_dir = self.game_root / g.vanilla_dir_name if self.game_root else None
         pick = lambda cli, key, auto: Path(cli) if cli else (Path(s[key]) if s[key] else auto)
-        self.user_dir = pick(self.cli["user_dir"], "user_dir", find_first(user_dirs(g)))
+        if g.kind == "wrsr":   # W&R keeps its config, saves and local mods in the install's media_soviet folder
+            auto_user = self.game_root / g.vanilla_dir_name if self.game_root else None
+        else:
+            auto_user = find_first(user_dirs(g))
+        self.user_dir = pick(self.cli["user_dir"], "user_dir", auto_user)
         self.workshop_dir = pick(self.cli["workshop_dir"], "workshop_dir",
                                  (detect.workshop_dir_for(self.game_root, g) if self.game_root else None)
                                  or find_first(workshop_dirs(g, self.extra_libraries)))
@@ -245,6 +251,8 @@ class GameApp:
 
     def _launcher_source(self):
         """(where it was read, playsets) from the game's launcher, or None when it has none here."""
+        if self.game.kind == "wrsr":   # no launcher, no playsets of its own
+            return None
         if self.game.kind == "modules":
             f = Path(self.user_dir) / "Configs" / "LauncherData.xml" if self.user_dir else None
             return (f, launcherdb.read_bannerlord(self.user_dir)) if f and f.is_file() else None
@@ -257,7 +265,9 @@ class GameApp:
     def read_mods(self):
         """Read the mod folders. Slow on a big mod list, and touches no app state, so callers need not hold the lock."""
         with perflog.timed(f"{self.game.id}: read mod folders") as t:
-            if self.game.kind == "modules":
+            if self.game.kind == "wrsr":
+                mods = wrsr.scan(self.game_root, self.workshop_dir)
+            elif self.game.kind == "modules":
                 mods = scan.scan_modules(self.game_root, self.workshop_dir)
             else:
                 mods = scan.scan_mods(self.user_dir, self.workshop_dir)
@@ -271,7 +281,7 @@ class GameApp:
         changed = mods != self.mods
         self.mods = mods
         old = getattr(self, "unread", [])
-        self.unread = scan.unread_folders(self.workshop_dir, mods) if self.game.kind != "modules" else []
+        self.unread = scan.unread_folders(self.workshop_dir, mods) if self.game.kind == "paradox" else []
         if [u["id"] for u in self.unread] != [u["id"] for u in old] and self.unread:
             gamelog.log(self.game.id, f"{len(self.unread)} Workshop folder(s) exist but were not read as a mod", [
                 f"{u['id']}: " + ("empty (Steam has not downloaded it)" if u["empty"] else "no descriptor.mod or metadata.json; files: " + ", ".join(u["files"])) for u in self.unread])
@@ -315,6 +325,35 @@ class GameApp:
                     (f" ({res['message']})" if res.get("message") else ""))
         self.last_sync = res
         return res
+
+    def request_sync(self, delay=0.0):
+        """sync_game for a change that was just made. With a delay (the real app) it runs on its own thread after the answer
+        went out, and changes made within `delay` seconds share one write: a click no longer waits about half a second for
+        the load file and the launcher's database. 0 (tests, --play) = now."""
+        if delay <= 0:
+            return self.sync_game()
+        with self._sync_guard:
+            if self._sync_timer is not None:
+                self._sync_timer.cancel()
+            t = threading.Timer(delay, self._sync_later)
+            t.daemon, t.name = True, f"sync-{self.game.id}"
+            self._sync_timer = t
+            t.start()
+        return None
+
+    def _sync_later(self):
+        with self.state_lock or self.lock:
+            with self._sync_guard:
+                self._sync_timer = None
+            self.sync_game()
+
+    def flush_sync(self):
+        """A sync still waiting (Play, closing): do it now so the launcher's database has the last change too."""
+        with self._sync_guard:
+            t, self._sync_timer = self._sync_timer, None
+        if t is not None:
+            t.cancel()
+            self.sync_game()
 
     def redetect(self):
         """Part of the full Rescan: folders in Settings that are gone are forgotten and looked for again (the game install
@@ -480,7 +519,10 @@ class GameApp:
             self.store.get(pid)
         self.groups.sync(d["playsets"])   # a playset made or imported since the last look goes into the default group
         s = self.store.settings()
-        mods = [{**m, "change": self.library.change(m["id"])} for m in self.mods.values()]
+        times = self._ws_times()
+        mods = [{**m, "change": self.library.change(m["id"]),
+                 **({"updated": times[str(m.get("remote_id"))]} if m.get("source") == "workshop" and str(m.get("remote_id")) in times else {})}
+                for m in self.mods.values()]
         return {"game": self.game.public(), "mods": mods, "removed": self.library.removed(), "tag_counts": self.library.tag_counts(), "diff": self.diff, "scan_gen": self.scan_gen,
                 "playsets": [self.store.with_history(ps) for ps in d["playsets"].values()], "trash": self.store.trash(), "no_mods": self.store.no_mods(), "fav_mods": list(self.store.data.get("fav_mods", [])), "active": d["active"], "groups": self.groups.view(d["playsets"]), "github": self.github.summary(self.mods),
                 "user_dir": str(self.user_dir or ""), "workshop_dir": str(self.workshop_dir or ""),
@@ -791,6 +833,26 @@ class GameApp:
 
     MOD_UPDATE_EVERY = 20 * 3600   # the daily check asks Steam at most this often per game
 
+    _ws_times_cache = (None, {})
+
+    def _ws_times(self):
+        """{Workshop id: when the installed version was published} from Steam's appworkshop_<app id>.acf (no network),
+        read again only when that file changes. Gives the Library's "Up to date only" filter its dates."""
+        if not self.workshop_dir or not self.game.app_id:
+            return {}
+        acf = Path(self.workshop_dir).parent.parent / f"appworkshop_{self.game.app_id}.acf"
+        try:
+            key = (str(acf), acf.stat().st_mtime_ns)
+        except OSError:
+            return {}
+        if self._ws_times_cache[0] != key:
+            self._ws_times_cache = (key, updates.local_times(self.workshop_dir, self.game.app_id))
+        return self._ws_times_cache[1]
+
+    def game_versions(self, get=None):
+        """[{version, date, title}] newest first, from the game's Steam announcements (gameversions.py)."""
+        return {"versions": gameversions.fetch(self.game.app_id, get)}
+
     def mod_updates(self, post=None, auto=False, now=None):
         """Which Workshop mods Steam has a newer version of. `auto` is the daily check the page makes when a game opens
         (only with the setting "Tell me when Workshop mods were updated" on): it asks at most once per MOD_UPDATE_EVERY
@@ -893,6 +955,8 @@ class GameApp:
 
     # ---- install / launch ----
     def install_zip(self, path, name):
+        if self.game.kind == "wrsr":
+            raise ValueError(f"{self.game.name}: put the mod's folder into media_soviet/workshop_wip in the game folder, then press Rescan.")
         if self.game.kind == "modules":
             rep = install.install_modules_archive(path, self.game_root, name, self.cfg)
             self.rescan()
@@ -904,6 +968,8 @@ class GameApp:
         return rep
 
     def uninstall(self, mid):
+        if self.game.kind == "wrsr":
+            raise ValueError(f"{self.game.name}: unsubscribe in Steam, or delete the mod's folder from media_soviet/workshop_wip.")
         if self.game.kind == "modules":
             if mid not in self.mods or not self.game_root:
                 raise ValueError("Unknown mod.")
@@ -1132,6 +1198,8 @@ class GameApp:
         return (str(exe), args) if exe else (None, [])
 
     def _play_via(self):
+        if self.game.kind == "wrsr" and not self.game_exe:
+            return "Steam (steam://run/%s), which asks DirectX 11 or 11.1" % self.game.app_id
         if self.game.kind == "modules" or self.game_exe:
             return "the game executable you set" if self.game_exe else "the game executable"
         exe, args = self._play_exe()
@@ -1204,10 +1272,88 @@ class GameApp:
         return {"written": len(modules), "file": "command line", "saves": saves_note, "partial": only is not None,
                 "problems": problems, "modules": modules, **res}
 
+    def _launch_wrsr(self, pid, ps, only):
+        """Workers & Resources: move local mod folders in or out of workshop_wip to match the playset (wrsr.apply), then
+        start the game through Steam, which shows its DirectX 11 / 11.1 picker (or the executable set with --game-exe)."""
+        if not self.game_root:
+            raise ValueError(f"The {self.game.name} install folder is not set. Open Settings → Game.")
+        ids, problems = self._chosen(pid, only)
+        res = wrsr.apply(self.game_root, self.mods, ids)
+        notes = [f"could not switch: {s}" for s in res["skipped"]]
+        if res["workshop_off"]:
+            notes.append(f"Workshop: {len(res['workshop_on'])} items on, {len(res['workshop_off'])} off "
+                         "(subscribed items switched off in config.ini; the ones on are linked into workshop_wip)")
+        gamelog.log(self.game.id, f"PLAY: playset {ps['name']!r}, {len(res['on'])} local mods on, {len(res['off'])} off, "
+                    f"{len(res['moved'])} folders moved; Workshop {len(res['workshop_on'])} on, "
+                    f"{len(res['workshop_off'])} off, subscribed items {res['subscribed']}",
+                    [f"{mid} -> {to}" for mid, to in res["moved"] + res["links"]] + notes)
+        if res["moved"]:
+            self.rescan()
+        played_at = time.time()
+        out = launch.start(self.game, self.game_exe or None, launch.validate_launch_args(ps["launch_args"]))
+        gamelog.log(self.game.id, f"started the game: {out}")
+        from . import wrinject
+        s256 = False
+        if self.store.settings()["speed256x"]:   # off by default; Settings → Playing → Speed256x
+            dll = wrinject.dll_path(self.cfg)
+            running = getattr(self, "_s256_thread", None)
+            if dll and running is not None and running.is_alive():
+                notes.append("Speed256x: still waiting for the game from the last Play; not started twice.")
+            elif dll:
+                self.speed256x_last = {"at": time.time(), "msg": "waiting for the game window", "done": False}
+                self._s256_thread = wrinject.start_background(
+                    dll, self.game_root, lambda m: gamelog.log(self.game.id, m),
+                    lambda m: setattr(self, "speed256x_last", {"at": time.time(), "msg": m, "done": True}),
+                    started_after=played_at)
+                s256 = True
+            else:
+                notes.append("Speed256x is on but not installed: Settings → Playing → Install.")
+        return {"written": len(res["on"]), "file": "workshop_wip", "saves": None, "partial": only is not None,
+                "problems": problems, "notes": notes, "speed256x": s256, **out}
+
+    def speed256x(self, b):
+        """W&R Speed256x panel: {action: status | set | install | ini}."""
+        from . import wrinject
+        if self.game.kind != "wrsr":
+            raise ValueError("Speed256x is only for Workers & Resources.")
+        act = b.get("action", "status")
+        if act == "set":
+            new = {}
+            if "on" in b:
+                if not isinstance(b["on"], bool):
+                    raise ValueError("'on' must be true or false.")
+                new["speed256x"] = b["on"]
+            if "source" in b:
+                src = str(b["source"] or "").strip().strip('"')
+                if src:
+                    wrinject.check_source(src)
+                new["speed256x_source"] = src
+            self.store.update_settings(**new)
+        elif act == "install":
+            res = wrinject.install(self.cfg, self.store.settings()["speed256x_source"])
+            gamelog.log(self.game.id, f"Speed256x installed from {res['source']} (sha256 {res['sha256']}"
+                        f"{', existing settings kept' if res['ini_kept'] else ''})")
+        elif act == "ini":
+            if not isinstance(b.get("values"), dict):
+                raise ValueError("'values' must be an object.")
+            wrinject.write_ini(wrinject.install_dir(self.cfg) / wrinject.INI_NAME, b["values"])
+        elif act != "status":
+            raise ValueError("Unknown Speed256x action.")
+        s = self.store.settings()
+        d = wrinject.install_dir(self.cfg)
+        dll = wrinject.dll_path(self.cfg)
+        return {"on": s["speed256x"], "source": s["speed256x_source"], 
+                "folder": str(d), "installed": bool(dll), "sha256": wrinject.sha256(dll) if dll else "",
+                "ini": wrinject.read_ini(d / wrinject.INI_NAME), "speeds": list(wrinject.SPEEDS),
+                "last": getattr(self, "speed256x_last", None)}
+
     def launch(self, pid, only=None, ack_version=False):
         """Start the game. `only` = a subset of this playset's enabled mods to launch with (the playset itself
         is not changed); the reply says how many problems that subset has so the UI can warn."""
+        self.flush_sync()   # a change made just before Play reaches the launcher's database first
         ps = self.store.get(pid)
+        if self.game.kind == "wrsr":
+            return self._launch_wrsr(pid, ps, only)
         if self.game.kind == "modules":
             return self._launch_modules(pid, ps, only)
         if not self.user_dir:
@@ -1321,6 +1467,51 @@ class Hub:
         self.last_ping = None  # when a page last said it is open (only used for a window this process cannot watch)
         self.updater_forced = False  # tests
         self.update_fetch = None  # tests inject a fake GitHub here
+        self._installs = None          # {game id: on this PC?} once scan_installs ran; None = not known (every game opens)
+        self._installs_done = threading.Event()
+        self._installs_started = False  # tests and embedded hubs never scan unless asked
+        self.sync_delay = 0.0           # seconds a playset change waits before the game's files are written (main(): 0.4)
+
+    # ---- which games are on this PC (start-up scan; a game that is not shows "you don't own this game") ----
+    def _has_install(self, g):
+        """Found on a Steam library, or a folder set for it (Settings or --game-dir) is still an install of it. Games the
+        user added count as there. When unsure the answer is True: a game is never hidden because a check failed."""
+        if g.custom:
+            return True
+        try:
+            gd = (self.overrides.get(g.id) or {}).get("game_dir")
+            if not gd and g.id in self.apps:
+                gd = self.apps[g.id].game_root
+            if not gd:
+                f = Path(config_dir()) / g.id / "playsets.json"   # the game's saved settings, read without opening the game
+                if f.is_file():
+                    gd = ((json.loads(f.read_text(encoding="utf-8-sig")) or {}).get("settings") or {}).get("game_dir")
+            if gd and detect.find_install_root(gd, g):
+                return True
+            return bool(detect.detect_all(g))
+        except Exception as e:
+            errorlog.write_exception("install scan", e, g.id)
+            return True
+
+    def scan_installs(self):
+        """Look for every game on this PC (start-up, and again at the end of a full Rescan). -> {game id: bool}"""
+        t0 = time.time()
+        found = {gid: self._has_install(g) for gid, g in list(self.games.items())}
+        self._installs = found
+        self._installs_done.set()
+        perflog.log(f"install scan: {sum(found.values())} of {len(found)} games on this PC ({time.time() - t0:.2f} s): "
+                    + ", ".join(f"{gid} {'yes' if v else 'no'}" for gid, v in found.items()))
+        return dict(found)
+
+    def start_install_scan(self):
+        self._installs_started = True
+        threading.Thread(target=self.scan_installs, daemon=True, name="install-scan").start()
+
+    def installs(self, wait=3.0):
+        """{game id: bool}, waiting a moment for the start-up scan; {} while it is still running (every game opens)."""
+        if self._installs is None and wait:
+            self._installs_done.wait(wait)
+        return dict(self._installs or {})
 
     def enable_prewarm(self):
         """From now on a game that changed is worked out again in the background (the start-up pass is over)."""
@@ -1352,6 +1543,7 @@ class Hub:
     def index(self):
         s = self.settings.get()
         return {"log_file": str(errorlog.log_path()), "can_self_update": selfupdate.can_self_update() or self.updater_forced, "games": [g.public() for g in self.games.values()], "last_game": s["last_game"],
+                "installed": self.installs(wait=3.0 if self._installs_started else 0),
                 "custom_games": self.custom.defs, "game_templates": customgames.TEMPLATES,
                 "version": __version__, "build": BUILD, "mode": os.environ.get("MODMANAGER_MODE", ""), "ready": self.ready, "settings": s, "update": self._update_cache[1] if self._update_cache else None,
                 "update_pending": self.update_pending, "shortcut": self.shortcut_info(), "launcher": self.launcher_info()}
@@ -1534,7 +1726,7 @@ def make_handler(hub):
                 elif isinstance(body.get("playset"), dict):
                     body = {**body, "playset": hist.store.with_history(body["playset"])}
             if app is not None and code < 400:
-                app.sync_game()   # before the answer, so the page's next request already sees the result
+                app.request_sync(hub.sync_delay)   # real app: just after the answer (one write for a burst of clicks); tests: before it
             self._status = code
             try:
                 self._send_now(code, body, ctype, headers)
@@ -1638,6 +1830,8 @@ def make_handler(hub):
                 return self._logo(p[1])
             if len(p) == 4 and p[0] == "api" and p[1] in hub.games and p[2] == "thumb":
                 return self._thumb(p[1], p[3])
+            if p in (["api", "games"], ["api", "installs"]):   # app-wide reads: never wait behind a game's start-up work
+                return self._get()
             with hub.lock:
                 self._get()
 
@@ -1743,7 +1937,7 @@ def make_handler(hub):
                 self._drain()
                 return self._send(403, {"error": "cross-site request"})
             parts = self.path.strip("/").split("/")
-            if parts[-1] in ("install", "update-check", "downloads", "import-collection", "mod-updates", "self-update", "full-rescan", "smartsort",
+            if parts[-1] in ("install", "update-check", "downloads", "import-collection", "mod-updates", "game-versions", "self-update", "full-rescan", "smartsort",
                              "restore-backup", "pick-saves-folder"):
                 return self._post()  # slow network/disk work must not hold the lock
             if len(parts) == 3 and parts[0] == "api" and parts[1] in hub.games and parts[2] == "rescan":
@@ -1762,6 +1956,8 @@ def make_handler(hub):
                 parts, app = self._route()
                 if parts == ["api", "games"]:
                     return self._send(200, hub.index())
+                if parts == ["api", "installs"]:   # "Look again" on the not-on-this-PC page
+                    return self._send(200, hub.scan_installs())
                 if parts == ["api", "rescan-progress"]:
                     return self._send(200, dict(hub.rescan_progress or {"step": 0, "of": 0, "text": ""}))
                 if parts == ["api", "self-update"]:
@@ -1905,6 +2101,8 @@ def make_handler(hub):
                 if parts == ["api", "paths"]:
                     app.configure(b)
                     return self._send(200, app.state())
+                if parts == ["api", "speed256x"]:
+                    return self._send(200, app.speed256x(b))
                 if len(parts) == 3 and parts[:2] == ["api", "rnw"]:
                     return self._send(200, self._rnw(app, parts[2], b))
                 if parts == ["api", "fav-mod"]:
@@ -1942,6 +2140,8 @@ def make_handler(hub):
                 if parts == ["api", "pick-saves-folder"]:   # the system's folder window; waits for the user (no lock)
                     return self._send(200, (getattr(self.server, "pick_folder", None) or pickfolder.pick_folder)(
                         str(b.get("title") or "Choose the folder for this playset's saves")[:100], str(b.get("start") or "")))
+                if parts == ["api", "game-versions"]:   # asks Steam: only when the user turns the Library's filter on
+                    return self._send(200, app.game_versions(getattr(self.server, "news_get", None)))
                 if parts == ["api", "mod-updates"]:
                     auto = b.get("auto") is True
                     if auto and not hub.settings.get()["mod_update_alerts"]:
@@ -2207,7 +2407,8 @@ def full_rescan(hub, say=lambda _t: None):
                 hub.apps[gid].prewarm_lock = lock
                 if lock:
                     hub.apps[gid].start_prewarm()   # anything changed meanwhile; finds the rest already done
-        return {"games": report, "seconds": round(time.time() - t0, 1)}
+        installed = hub.scan_installs() if hub._installs_started else None   # a game installed or removed since start-up
+        return {"games": report, "seconds": round(time.time() - t0, 1), **({"installed": installed} if installed is not None else {})}
     finally:
         hub.rescan_progress = None
         hub.full_rescan_lock.release()
@@ -2543,6 +2744,8 @@ def serve(port=8765, open_browser=True, overrides=None, initial_game=None, windo
     perflog.log(f"=== {APP_NAME} {__version__}{' nightly build ' + BUILD if BUILD else ''} starting (pid {os.getpid()}, "
                 f"{'packaged' if selfupdate.frozen() else 'python edition' if selfupdate.pyz_path() else 'from source'}, port {port})")
     hub = Hub(overrides=overrides)
+    hub.start_install_scan()   # which games are on this PC, ready by the time the page asks for the game list
+    hub.sync_delay = 0.4       # CK3 / Victoria 3: write the game's files just after a click is answered, not before
     hub.check_on_launch()  # no-op unless the user enabled "check for updates on launch"
     srv = None
     for attempt in range(40):  # a freshly updated copy waits for the old one to release the port

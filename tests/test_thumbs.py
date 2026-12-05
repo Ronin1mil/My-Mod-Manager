@@ -27,6 +27,8 @@ class Find(unittest.TestCase):
         self.assertEqual(thumbs.find(self.d), self.d / "thumbnail.png")   # the mod folder comes first
 
     def test_other_names_and_types(self):
+        (self.d / "previewimage.png").write_bytes(PNG)   # Workers & Resources
+        self.assertEqual(thumbs.find(self.d).name, "previewimage.png")
         (self.d / "preview.webp").write_bytes(b"x" * 10)
         self.assertEqual(thumbs.find(self.d).name, "preview.webp")
 

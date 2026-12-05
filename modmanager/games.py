@@ -24,7 +24,8 @@ class Game:
     vanilla_only: tuple = ()     # only these folders under <install>/game hold base content (empty = all)
     theme: dict = field(default_factory=dict)
     verified: bool = False       # True once a real install confirmed the load file + layout
-    kind: str = "paradox"        # "paradox": playsets write a load file; "modules": Bannerlord-style modules (SubModule.xml)
+    kind: str = "paradox"        # "paradox": playsets write a load file; "modules": Bannerlord-style modules (SubModule.xml);
+                                 # "wrsr": Workers & Resources, local mod folders moved in/out of workshop_wip (wrsr.py)
     user_parent: str = "Paradox Interactive"  # folder in Documents that holds user_dir_name ("" = directly in Documents)
     seed_mods: tuple = ()        # module ids a new playset starts with (the official modules of a "modules" game)
     exe_rel: tuple = ()          # game executable relative to the install root ("modules" games start it themselves)
@@ -152,7 +153,21 @@ IMPERATOR = Game(
            "--acc": "#d9a35a", "--accink": "#1a1004", "--p1": "#7a3a2a", "--p2": "#934733", "--p3": "#5c2b1f",
            "--mut": "#a8958c"})
 
-GAMES = {g.id: g for g in (CK3, EU5, VIC3, BANNERLORD, EU4, HOI4, STELLARIS, IMPERATOR)}
+# Workers & Resources: Soviet Republic. Everything lives in the install folder (seen on a real PC: a first start wrote
+# media_soviet/config.ini and log.html there, nothing in Documents or AppData). Local mods are folders in
+# media_soviet/workshop_wip, each with a workshopconfig.ini; the game loads every folder there and every subscribed
+# Workshop item. A playset switches a local mod off by moving its folder to media_soviet/workshop_wip_ronin_off
+# (wrsr.py); Workshop items: DISABLESUBSCRIBED 1 in config.ini plus a junction per chosen item. Play goes through
+# Steam so its DirectX 11 / 11.1 launch-option picker still shows (docs/02-game-notes.md).
+WRSR = Game(
+    id="wrsr", name="Workers & Resources: Soviet Republic", app_id="784150", user_dir_name="media_soviet",
+    user_parent="", install_dir_name="SovietRepublic", install_marker=("media_soviet", "shaders_d3d11"),
+    load_file="workshop_wip folder", load_style="folders", def_dirs=(), kind="wrsr", content_dir="media_soviet",
+    theme={**_COMMON, "--bg": "#140c0b", "--side": "#100908", "--panel": "#1d1210", "--line": "#3f2521",
+           "--acc": "#e0b13a", "--accink": "#1a1203", "--p1": "#8e2a1f", "--p2": "#ad3527", "--p3": "#6b1f17",
+           "--mut": "#a8948e"})
+
+GAMES = {g.id: g for g in (CK3, EU5, VIC3, BANNERLORD, EU4, HOI4, STELLARIS, IMPERATOR, WRSR)}
 DEFAULT_GAME = "ck3"
 
 

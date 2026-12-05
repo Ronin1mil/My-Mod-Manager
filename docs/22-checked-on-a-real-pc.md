@@ -64,6 +64,11 @@ EU5 has no `launcher` folder, so the version showed as "unknown". The game write
 - `Configs/LauncherData.xml` does not exist, so Import has nothing to offer; that is expected, not an error.
 - Play starts `bin/Win64_Shipping_Client/Bannerlord.exe` directly (the game log used to say "Steam" here, which was wrong; it now says "the game executable"). **To confirm:** make a playset, press Play, check the modules in game.
 
+## Workers & Resources: Soviet Republic
+- Found by auto-detection in `C:\Program Files (x86)\Steam\steamapps\common\SovietRepublic` (marker `media_soviet/shaders_d3d11`). User folder: `<install>/media_soviet`. Play via: Steam (`steam://run/784150`).
+- A first start wrote files only inside the install (`media_soviet/config.ini`, `log.html`). Nothing new in Documents or AppData.
+- No Workshop items subscribed yet, so there was no `workshop/content/784150` folder and 0 mods. **To confirm:** subscribe to a mod and add one local mod to `workshop_wip`, Rescan, check names; make a playset with the local mod off, press Play, check that the mod is missing in game and its folder is in `workshop_wip_ronin_off`.
+
 ## Launcher import (CK3, Victoria 3)
 The reader returned all 12 CK3 and 15 Victoria 3 playsets from copies of the real `launcher-v2.sqlite`. `dirPath` is stored with doubled backslashes; matching normalises it, so folders still match. One CK3 display name contains a non-UTF-8 byte and shows `?` in that spot.
 

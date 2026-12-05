@@ -147,7 +147,50 @@ function toast(msg, bad) {
   const t = $('toast'); t.textContent = msg; t.className = 'on' + (bad ? ' bad' : '');
   clearTimeout(toastT); toastT = setTimeout(() => t.className = '', 4500);
 }
-const guard = fn => async (...a) => { try { await fn(...a); } catch (e) { if (!(e instanceof Stale)) fail(e, fn.name); } };
+// Every click answers: the control that was used shows it is working (and a second click on it says so instead of doing
+// nothing), and anything that takes longer than a moment shows "Working…" with the seconds, so nothing looks dead.
+const ACTIVE = 'button, select, input[type=checkbox], input[type=radio], [data-add], [data-tog], [data-sel], [data-fix]';
+let workN = 0, workT0 = 0, workTimer = null;
+function working(on, what) {
+  workN = Math.max(0, workN + (on ? 1 : -1));
+  let pill = $('working');
+  if (!pill) { pill = document.createElement('div'); pill.id = 'working'; pill.setAttribute('role', 'status'); pill.setAttribute('aria-live', 'polite'); document.body.appendChild(pill); }
+  if (on && workN === 1) {
+    workT0 = performance.now(); clearInterval(workTimer);
+    const tick = () => {
+      const dlg = $('dlg'), big = $('busy');
+      if ((dlg && dlg.open) || (big && big.classList.contains('on'))) { workT0 = performance.now(); pill.className = ''; return; }   // waiting on the user, or the big loading screen says it
+      const s = (performance.now() - workT0) / 1000;
+      if (s < 0.35) return;
+      pill.className = 'on';
+      pill.textContent = s < 4 ? `Working${what ? ': ' + what : ''}…` : `Still working${what ? ': ' + what : ''}… ${Math.floor(s)} s. The app may be reading mods or checking playsets; it answers when that is done.`;
+    };
+    workTimer = setInterval(tick, 250);
+  }
+  if (!workN) { clearInterval(workTimer); workTimer = null; pill.className = ''; }
+}
+const label = el => !el ? '' : (el.tagName === 'SELECT' ? (el.selectedOptions[0] || {}).textContent || ''
+  : el.getAttribute('aria-label') || el.textContent || el.title || '').replace(/\s+/g, ' ').trim().slice(0, 40);
+// One click can reach several guarded handlers (the button's own and the page's): it is checked once, and the control stays
+// marked until the last of them is done (el._wk counts them).
+const seenEv = new WeakSet(), refusedEv = new WeakSet();
+const guard = fn => async (...a) => {
+  const ev = a[0] && a[0].target && a[0].type ? a[0] : null;
+  if (ev && refusedEv.has(ev)) return;
+  const first = !!ev && !seenEv.has(ev);
+  if (ev) seenEv.add(ev);
+  const el = ev && ev.target.closest ? ev.target.closest(ACTIVE) : null;
+  if (first && el && el._wk) {   // a second click while the first is still running
+    refusedEv.add(ev);
+    if (el.type === 'checkbox' || el.type === 'radio') el.checked = !el.checked;   // the click flipped it; nothing was done
+    toast(`Still working on "${label(el) || 'that'}"…`);
+    return;
+  }
+  if (el) { el._wk = (el._wk || 0) + 1; el.classList.add('working'); el.setAttribute('aria-busy', 'true'); }
+  working(true, el && ev.type === 'click' ? label(el) : '');
+  try { await fn(...a); } catch (e) { if (!(e instanceof Stale)) fail(e, fn.name); }
+  finally { working(false); if (el && !--el._wk) { el.classList.remove('working'); el.removeAttribute('aria-busy'); } }
+};
 // Show the real error where the user can see it, and keep a copy in the log file (see the Documents folder).
 const mmss = s => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}`;
 // Steam said "too many requests": a bar counts down until the app may ask Steam again (the server refuses until then)
@@ -251,6 +294,59 @@ function patch(fields) {
   };
   patchQ = patchQ.then(run, run);
   return patchQ;
+}
+// What mod `id` needs, and what those need in turn: {add: [ids not enabled in playset p], missing: [names/ids not installed]}.
+const depMod = dep => S.mods.find(o => o.name === dep || String(o.remote_id) === dep || 'ugc_' + o.remote_id === dep);
+function neededBy(id, p) {
+  const on = x => p.mods.includes(x) && !p.disabled.includes(x);
+  const add = [], missing = [], seen = new Set([id]), todo = [id];
+  while (todo.length) {
+    const m = M(todo.shift()); if (!m) continue;
+    (m.dependencies || []).forEach(dep => {
+      const dm = depMod(dep);
+      if (!dm) { if (!missing.includes(dep)) missing.push(dep); return; }
+      if (seen.has(dm.id)) return;
+      seen.add(dm.id); todo.push(dm.id);
+      if (!on(dm.id)) add.push(dm.id);
+    });
+  }
+  return {add, missing};
+}
+// Ask whether to bring in what a mod needs. -> the ticked ids to add with it ([] = only the mod), or null (cancelled).
+function askDeps(id, add, missing) {
+  return new Promise(done => {
+    const d = $('dlg');
+    d.className = 'mid';
+    const steamLink = x => /^\d{6,12}$/.test(x) ? ` <button class="sm" data-dep-steam="${esc(x)}">Open in Steam</button>` : '';
+    d.innerHTML = `<h2 style="margin-top:0">${esc(nameOf(id))} needs other mods</h2>
+      ${add.length ? `<p class="mut">Add these too? They are put before it in the load order.</p>
+      <div style="max-height:40vh;overflow:auto">${add.map(x => `<label style="display:flex;gap:8px;align-items:center;color:var(--ink);font-size:14px;margin:4px 0"><input type="checkbox" data-dep="${esc(x)}" checked> ${esc(nameOf(x))}</label>`).join('')}</div>` : ''}
+      ${missing.length ? `<p class="warn">Not installed (subscribe in Steam, then Rescan):</p>${missing.map(x => `<p>${esc(x)}${steamLink(x)}</p>`).join('')}` : ''}
+      <div class="dlg-btns"><button id="dep-cancel">Cancel</button><span><button id="dep-only">Only this mod</button>
+      ${add.length ? ' <button id="dep-all" class="pri">Add with needed mods</button>' : ''}</span></div>`;
+    const finish = v => { d.onclose = null; d.close(); done(v); };
+    d.onclose = () => done(null);
+    $('dep-cancel').onclick = () => finish(null);
+    $('dep-only').onclick = () => finish([]);
+    if (add.length) $('dep-all').onclick = () => finish([...d.querySelectorAll('[data-dep]')].filter(b => b.checked).map(b => b.dataset.dep));
+    d.querySelectorAll('[data-dep-steam]').forEach(b => { b.onclick = () => api('downloads', {ids: [b.dataset.depSteam], method: 'steam'}).catch(() => {}); });
+    d.showModal();
+  });
+}
+// Add or switch on a mod; when it needs mods that are not enabled (or not installed), ask first.
+async function addWithDeps(id) {
+  const p = cur(); if (!p) return;
+  const {add, missing} = neededBy(id, p);
+  let extra = [];
+  if (add.length || missing.length) { extra = await askDeps(id, add, missing); if (extra === null) { render(); return; } }
+  const ids = [...extra, id];
+  await patch(q => {
+    const mods = q.mods.filter(x => x === id || !extra.includes(x) || q.mods.indexOf(x) < q.mods.indexOf(id));   // a needed mod listed after it moves before it
+    const fresh = extra.filter(x => !mods.includes(x)), at = mods.indexOf(id);
+    if (at >= 0) mods.splice(at, 0, ...fresh); else mods.push(...fresh, id);
+    return {mods, disabled: q.disabled.filter(x => !ids.includes(x))};
+  });
+  if (extra.length) toast(`Added ${nameOf(id)} with ${extra.length} needed mod${extra.length === 1 ? '' : 's'}.`);
 }
 const WARN_CODES = {missing_module: 'Mod files missing', version_mismatch: 'Game version mismatch', metadata_error: 'Damaged mod metadata',
   missing_dependency: 'Missing dependency', disabled_dependency: 'Disabled dependency', incompatible: 'Incompatible mods',
@@ -528,6 +624,17 @@ function viewOrder(p) {
 // The tags come from each mod's own descriptor or metadata, read at every scan and kept in the library file.
 const SORTS = {name: 'Name', source: 'Workshop, then Local', 'source-tag': 'Workshop / Local, then tag', tag: 'Tag', used: 'Most playsets first', fav: 'Favourites first'};
 let libUse = {}, favOnly = false;
+// "Up to date only": Workshop mods their author updated on or after the day a game version came out (dates from the game's
+// Steam patch notes, asked for when the filter is first turned on; mod dates come from Steam's own install record).
+let upOnly = false, upKey = 'year', GVER = null;
+const YEAR = 365 * 86400, dayOf = t => t - (t % 86400), shortDate = t => new Date(t * 1000).toLocaleDateString([], {dateStyle: 'medium'});
+const upVersions = () => (GVER && GVER.g === G ? GVER.versions : []);
+function upCut() {
+  const v = upVersions().find(x => 'v:' + x.version === upKey);
+  return v ? dayOf(v.date) : Date.now() / 1000 - YEAR;
+}
+const upLabel = () => { const v = upVersions().find(x => 'v:' + x.version === upKey); return v ? `game ${v.version} (${shortDate(v.date)})` : 'the last 12 months'; };
+const updDate = m => upOnly && m.updated ? `<span class="mut" title="When its author last updated it on the Workshop">upd. ${esc(shortDate(m.updated))}</span>` : '';
 let libSort = 'source-tag', libTag = '', libView = 'cards';
 try { libSort = localStorage.getItem('libSort') || libSort; } catch (e) { /* storage blocked: the default is fine */ }
 try { libView = localStorage.getItem('libView') === 'list' ? 'list' : 'cards'; } catch (e) { /* default */ }
@@ -556,7 +663,7 @@ function libGroups(list) {
 function libRow(m, p) {
   const inn = p.mods.includes(m.id), tags = (m.tags || []).slice(0, 4);
   const fav = (S.fav_mods || []).includes(m.id), n = libUse[m.id] || 0;
-  return `<div class="row ${m.id === sel ? 'sel' : ''}"><button class="star ${fav ? 'on' : ''}" data-favmod="${esc(m.id)}" title="${fav ? 'Remove from favourites' : 'Add to favourites'}" aria-label="Favourite">${fav ? '★' : '☆'}</button><span class="nm" data-sel="${esc(m.id)}" title="${esc(m.root)}">${esc(m.name)}</span><span class="mut" title="How many of your playsets contain this mod">${n} playset${n === 1 ? '' : 's'}</span>${tags.map(t => `<span class="tg">${esc(t)}</span>`).join('')}${badges(m)}
+  return `<div class="row ${m.id === sel ? 'sel' : ''}"><button class="star ${fav ? 'on' : ''}" data-favmod="${esc(m.id)}" title="${fav ? 'Remove from favourites' : 'Add to favourites'}" aria-label="Favourite">${fav ? '★' : '☆'}</button><span class="nm" data-sel="${esc(m.id)}" title="${esc(m.root)}">${esc(m.name)}</span><span class="mut" title="How many of your playsets contain this mod">${n} playset${n === 1 ? '' : 's'}</span>${updDate(m)}${tags.map(t => `<span class="tg">${esc(t)}</span>`).join('')}${badges(m)}
         <button class="sm" data-add="${esc(m.id)}" ${inn || !m.exists ? 'disabled' : ''}>${inn ? '✓ Added' : '+ Add'}</button></div>`;
 }
 function libCard(m, p) {
@@ -565,7 +672,7 @@ function libCard(m, p) {
     <button class="star ${fav ? 'on' : ''}" data-favmod="${esc(m.id)}" title="${fav ? 'Remove from favourites' : 'Add to favourites'}" aria-label="Favourite">${fav ? '★' : '☆'}</button>
     <div class="mc-b"><span class="nm" data-sel="${esc(m.id)}" title="${esc(m.root)}">${esc(m.name)}</span>
       <div class="mc-m">${badges(m)}${tags.map(t => `<span class="b">${esc(t)}</span>`).join('')}</div>
-      <div class="mc-f"><span class="mut">${n} playset${n === 1 ? '' : 's'}</span><button class="sm" data-add="${esc(m.id)}" ${inn || !m.exists ? 'disabled' : ''}>${inn ? '✓ Added' : '+ Add'}</button></div></div></div>`;
+      <div class="mc-f"><span class="mut">${n} playset${n === 1 ? '' : 's'}</span>${updDate(m)}<button class="sm" data-add="${esc(m.id)}" ${inn || !m.exists ? 'disabled' : ''}>${inn ? '✓ Added' : '+ Add'}</button></div></div></div>`;
 }
 const libItems = (mods, p) => libView === 'cards' ? `<div class="mcs">${mods.map(m => libCard(m, p)).join('')}</div>` : mods.map(m => libRow(m, p)).join('');
 function viewLibrary(p) {
@@ -573,7 +680,14 @@ function viewLibrary(p) {
   const f = q.toLowerCase();
   libUse = {}; S.playsets.forEach(ps => ps.mods.forEach(id => { libUse[id] = (libUse[id] || 0) + 1; }));
   const fv = new Set(S.fav_mods || []);
-  const list = S.mods.filter(m => (!f || m.name.toLowerCase().includes(f) || (m.tags || []).some(t => t.toLowerCase().includes(f))) && (!libTag || (m.tags || []).includes(libTag)) && (!favOnly || fv.has(m.id)));
+  if (upOnly && !(GVER && GVER.g === G)) upOnly = false;   // another game: its versions were never asked for
+  const cut = upOnly ? upCut() : 0;
+  const shown = S.mods.filter(m => (!f || m.name.toLowerCase().includes(f) || (m.tags || []).some(t => t.toLowerCase().includes(f))) && (!libTag || (m.tags || []).includes(libTag)) && (!favOnly || fv.has(m.id)));
+  const list = upOnly ? shown.filter(m => m.updated && m.updated >= cut) : shown;
+  const old = upOnly ? shown.filter(m => m.updated && m.updated < cut).length : 0, undated = upOnly ? shown.filter(m => !m.updated).length : 0;
+  const upOpts = upOnly ? upVersions().map(v => `<option value="v:${esc(v.version)}" ${'v:' + v.version === upKey ? 'selected' : ''}>Since game ${esc(v.version)} (${esc(shortDate(v.date))})</option>`).join('') +
+    `<option value="year" ${upKey === 'year' ? 'selected' : ''}>Updated in the last 12 months</option>` : '';
+  const upNote = upOnly ? `<div class="row static"><span class="mut" style="white-space:normal">Showing ${list.length} mod${list.length === 1 ? '' : 's'} updated on the Workshop since ${esc(upLabel())}${upVersions().length ? ', the first patch note naming that version' : ''}. Hidden: ${old} older${undated ? `, ${undated} with no Workshop date (local mods)` : ''}. An older mod often still works: this only shows which ones their authors updated.</span></div>` : '';
   const rem = S.removed.length ? `<div class="row static"><span class="warn">Removed since last scan:</span> ${S.removed.map(r => esc(r.name)).join(', ')}</div>` : '';
   const tagOpts = Object.entries(S.tag_counts || {}).map(([t, n]) => `<option value="${esc(t)}" ${t === libTag ? 'selected' : ''}>${esc(t)} (${n})</option>`).join('');
   const rows = libGroups(list).map(g => (g.h ? `<div class="grp">${esc(g.h)} <span class="mut">${g.sub ? g.sub.reduce((n, s) => n + s.mods.length, 0) : g.mods.length}</span></div>` : '') +
@@ -581,11 +695,25 @@ function viewLibrary(p) {
   $('view').innerHTML = `<div class="bar"><input type="search" id="q" placeholder="Search name or tag…" value="${esc(q)}">
     <select id="lib-sort" title="Sort the library" aria-label="Sort">${Object.entries(SORTS).map(([k, n]) => `<option value="${k}" ${k === libSort ? 'selected' : ''}>Sort: ${n}</option>`).join('')}</select>
     <select id="lib-tag" title="Show only mods with this tag" aria-label="Tag"><option value="">All tags</option>${tagOpts}</select>
-    <button id="libview" title="Switch between pictures and a plain list">${libView === 'cards' ? '☰ List' : '▦ Pictures'}</button><button id="favonly" class="${favOnly ? 'on' : ''}" title="Show only your favourite mods">★ Favourites only</button><button id="addall">Add all shown</button><button id="modupd" title="Ask Steam which Workshop mods, and GitHub which mods added from GitHub, have a newer version">Check mod updates</button></div>${updPanel()}${ghSwapBox(p)}${unreadBox()}${rem}` +
+    <button id="libview" title="Switch between pictures and a plain list">${libView === 'cards' ? '☰ List' : '▦ Pictures'}</button><button id="favonly" class="${favOnly ? 'on' : ''}" title="Show only your favourite mods">★ Favourites only</button><button id="uponly" class="${upOnly ? 'on' : ''}" title="Show only Workshop mods their authors updated since the newest game version (the first time, asks Steam for the dates of the game's versions)">✓ Up to date only</button>${upOnly ? `<select id="upsince" title="Updated since" aria-label="Updated since">${upOpts}</select>` : ''}<button id="addall">Add all shown</button><button id="modupd" title="Ask Steam which Workshop mods, and GitHub which mods added from GitHub, have a newer version">Check mod updates</button></div>${upNote}${updPanel()}${ghSwapBox(p)}${unreadBox()}${rem}` +
     (rows || `<div class="empty">No mods found.<br>${S.user_dir ? 'Drop a mod archive (.zip, .tar.gz) here to install one, or check the folders in Settings.' : esc(GNAME()) + ' user folder not found. Set it in Settings → Game folders.'}</div>`);
   $('lib-sort').onchange = () => { libSort = $('lib-sort').value; try { localStorage.setItem('libSort', libSort); } catch (e) { /* only a convenience */ } viewLibrary(cur()); };
   $('libview').onclick = () => { libView = libView === 'cards' ? 'list' : 'cards'; try { localStorage.setItem('libView', libView); } catch (e) { /* only a convenience */ } viewLibrary(cur()); };
   $('favonly').onclick = () => { favOnly = !favOnly; viewLibrary(cur()); };
+  $('uponly').onclick = guard(async () => {
+    if (!upOnly && !(GVER && GVER.g === G)) {
+      const g = G;
+      let vs = [];
+      try { vs = (await api('game-versions', {})).versions || []; } catch (e) {
+        if (e instanceof Stale) throw e;
+        toast(`Could not get ${GNAME()}'s version dates from Steam (${e.message}). Showing mods updated in the last 12 months.`, true);
+      }
+      GVER = {g, versions: vs};
+      upKey = vs.length ? 'v:' + vs[0].version : 'year';
+    }
+    upOnly = !upOnly; viewLibrary(cur());
+  });
+  if ($('upsince')) $('upsince').onchange = () => { upKey = $('upsince').value; viewLibrary(cur()); };
   $('lib-tag').onchange = () => { libTag = $('lib-tag').value; viewLibrary(cur()); };
   $('modupd').onclick = guard(async () => { $('modupd').disabled = true; try { U = await api('mod-updates', {}); } finally { $('modupd').disabled = false; } viewLibrary(cur()); });
   const qi = $('q');
@@ -1099,6 +1227,42 @@ async function inspect() {
     : `<span class="err">✖ No ${esc(GNAME())} install here (expected a ${esc(S.game.install_marker || 'game')} folder)</span>`;
   if (i && !$('p-ws').value) $('p-ws').value = i.workshop_dir || '';
 }
+// W&R: Speed256x (fast-forward up to 300x with auto-pause), started by the manager after Play without any loader
+const S256_LABELS = {turbo: 'Turbo (off = the game\'s own ~2.9x)', auto_stop: 'Auto-stop', stop_to_normal: 'Drop to 1x instead of pausing',
+  stop_month: 'Stop on a new month', stop_season: 'Stop on a new season', stop_year: 'Stop on a new year', stop_research: 'Stop when research finishes',
+  stop_construction: 'Stop when construction finishes', stop_fire: 'Stop on fire', stop_disaster: 'Stop on disasters'};
+function s256Result(l) { return !l ? 'not started since the manager opened' : `${l.done ? '' : '… '}${l.msg} (${new Date(l.at * 1000).toLocaleTimeString()})`; }
+async function s256Panel(r) {
+  const box = $('s256'); if (!box) return;
+  r = r || await api('speed256x', {action: 'status'});
+  const sp = r.speeds.includes(r.ini.speed) ? r.speeds : [...r.speeds, r.ini.speed].sort((a, b) => a - b);
+  box.innerHTML = `<h3>Speed256x</h3>
+    <p class="desc">The game's fast-forward (&gt;&gt;) runs at up to 300x and pauses itself on the events you tick. After Play, once the game window is open, the manager loads <code>Speed256x.dll</code> from its own folder into the game (no TesmioLoader, nothing written to the game folder).</p>
+    <label class="srow"><span class="rt"><b>Speed256x (fast-forward up to 300x)</b><span class="hint">${r.installed ? 'Installed' : 'Not installed'}${r.sha256 ? ' · SHA-256 ' + esc(r.sha256) : ''}<br>Last start: ${esc(s256Result(r.last))}</span></span><input type="checkbox" class="sw" id="s256-on" ${r.on ? 'checked' : ''}></label>
+    <label class="fld" for="s256-src">Install from (folder with Speed256x.dll, e.g. the Speed256x build's dist\Speed256x\plugins)</label><input type="text" id="s256-src" value="${esc(r.source)}">
+    <div class="acts"><button id="s256-inst">${r.installed ? 'Update' : 'Install'}</button></div>
+    ${r.installed ? `<div class="s256-ini"><label class="fld" for="s256-speed">Fast-forward speed</label><select id="s256-speed">${sp.map(v => `<option value="${v}" ${v === r.ini.speed ? 'selected' : ''}>${v}x</option>`).join('')}</select>
+      ${Object.entries(S256_LABELS).map(([k, t]) => `<label class="srow"><span class="rt"><b>${esc(t)}</b></span><input type="checkbox" class="sw" data-s256="${k}" ${r.ini[k] ? 'checked' : ''}></label>`).join('')}
+      <div class="acts"><button id="s256-save">Save Speed256x settings</button></div><p class="hint">Saved to ${esc(r.folder)}\\Speed256x.ini; a running game picks changes up within a second. Other keys in the file are left as they are.</p></div>` : ''}`;
+  $('s256-on').onchange = guard(async () => { s256Panel(await api('speed256x', {action: 'set', on: $('s256-on').checked})); toast($('s256-on').checked ? 'Speed256x starts with the game after Play.' : 'Speed256x is off.'); });
+  $('s256-inst').onclick = guard(async () => {
+    await api('speed256x', {action: 'set', source: $('s256-src').value.trim()});
+    const n = await api('speed256x', {action: 'install'}); s256Panel(n); toast('Speed256x installed (your settings were kept if you had any).');
+  });
+  if ($('s256-save')) $('s256-save').onclick = guard(async () => {
+    const values = {speed: +$('s256-speed').value};
+    box.querySelectorAll('[data-s256]').forEach(c => { values[c.dataset.s256] = c.checked; });
+    s256Panel(await api('speed256x', {action: 'ini', values})); toast('Speed256x settings saved.');
+  });
+}
+// after Play: wait for the injector's answer and show it
+async function s256Follow(since) {
+  for (let i = 0; i < 200; i++) {
+    await new Promise(res => setTimeout(res, 3000));
+    let r; try { r = await api('speed256x', {action: 'status'}); } catch (e) { return; }
+    if (r.last && r.last.done && r.last.at >= since) { toast(r.last.msg, !/attach code 0:/.test(r.last.msg)); return; }
+  }
+}
 async function openPaths(first) {
   const d = $('dlg'), st = GI.settings;
   d.className = 'wide';
@@ -1167,6 +1331,7 @@ async function openPaths(first) {
         <label class="srow" style="${S.game.has_saves && S.game.kind === 'paradox' ? '' : 'display:none'}"><span class="rt"><b>Warn about save versions</b><span class="hint">Warn if the saves were made on a different game release, for example 1.14 saves with 1.15 installed</span></span><input type="checkbox" class="sw" id="p-svc" ${S.save_version_check ? 'checked' : ''}></label>
         <label class="srow" style="${S.game.has_conflicts ? '' : 'display:none'}"><span class="rt"><b>Compare mods with the base game</b><span class="hint">Shows what each mod overrides from the original game files</span></span><input type="checkbox" class="sw" id="p-van" ${S.include_vanilla ? 'checked' : ''}></label>
       </div>
+      ${S.game.kind === 'wrsr' ? '<div class="card" id="s256" style="overflow-wrap:anywhere"><h3>Speed256x</h3><p class="mut">Loading…</p></div>' : ''}
       <div class="card">
         <h3>Playsets</h3>
         <p class="desc">How playsets get into the manager. The Import menu (sidebar) does the same by hand.</p>
@@ -1327,6 +1492,7 @@ async function openPaths(first) {
   });
   $('s-logos').onchange = guard(async () => { GI.settings = await app('settings', {fetch_logos: $('s-logos').checked}); });
   d.showModal();
+  if (S.game.kind === 'wrsr') s256Panel().catch(e => { if ($('s256')) $('s256').innerHTML = `<h3>Speed256x</h3><div class="warn">${esc(e.message)}</div>`; });
   $('p-cancel').onclick = guard(async () => { if (first) { S = await api('skip-setup', {}); } d.close(); });
   $('p-game').oninput = () => { clearTimeout(inspectT); inspectT = setTimeout(guard(inspect), 250); };
   $('p-save').onclick = guard(async () => {
@@ -1447,7 +1613,7 @@ document.addEventListener('click', guard(async e => {
   const pick = t.closest('[data-sel]');   // a picture's tile holds an image inside it
   if (pick) { const id = pick.dataset.sel; sel = sel === id ? null : id; render(); }
   if (ds.close) { sel = null; render(); }
-  if (ds.add) await patch(q => ({mods: q.mods.includes(ds.add) ? q.mods : [...q.mods, ds.add]}));
+  if (ds.add) await addWithDeps(ds.add);
   if (ds.rm) await patch(q => ({mods: q.mods.filter(x => x !== ds.rm)}));
   if (ds.mv) {
     const [i, d] = ds.mv.split(',').map(Number), j = i + d;
@@ -1602,7 +1768,7 @@ document.addEventListener('click', guard(async e => {
 }));
 document.addEventListener('change', guard(async e => {
   const t = e.target, p = cur(); if (!p) return;
-  if (t.dataset.tog) { const id = t.dataset.tog; await patch(q => ({disabled: t.checked ? q.disabled.filter(x => x !== id) : [...q.disabled, id]})); }
+  if (t.dataset.tog) { const id = t.dataset.tog; if (t.checked) await addWithDeps(id); else await patch(q => ({disabled: [...q.disabled, id]})); }
 }));
 const view = $('view');
 // Drag to reorder: a line shows the gap the mod will drop into, a chip names the new position, the list scrolls when the
@@ -2453,6 +2619,7 @@ $('launch').onclick = guard(async () => {
   const p = cur(), errs = visIssues().filter(i => i.severity === 'error').length; if (!p) return;
   if (errs && !confirm(`This playset has ${errs} error${errs === 1 ? '' : 's'} (see Warnings). Launch anyway?`)) return;
   const r = await launchCall(p, {}); if (!r) return;
+  if (r.speed256x) s256Follow(Date.now() / 1000 - 2);
   toast((r.file === 'command line' ? `Started ${GNAME()} with ${r.written} module${r.written === 1 ? '' : 's'}.` : `Wrote ${r.written} mods to ${r.file} and started ${GNAME()}${r.via === 'steam' ? ' through Steam' : ''}.`) +
     (!r.saves ? '' : r.saves.startsWith('linked_after_backup') ? ' Your old save folder was kept as a backup.'
       : r.saves.startsWith('linked') || r.saves === 'already' ? ' This playset uses its own saves.'
@@ -2513,9 +2680,27 @@ async function useGame(id, first) {
   $('game').value = id;
   setLogo(g.id);
   document.title = g.name + ' · Ronin Mod Manager' + (GI.build ? ' (nightly build)' : '');
-  busy(true, `Opening ${g.name}…`, g.id);
   $('view').innerHTML = ''; $('pslist').innerHTML = ''; $('psfixed').innerHTML = ''; $('title').textContent = g.name; $('drawer').className = '';   // nothing of the game just left stays on screen
+  const owned = !(GI.installed && GI.installed[id] === false && !openAnyway.has(id));
+  document.body.classList.toggle('notowned', !owned);   // no Play, tabs or playset buttons for a game that is not here
+  if (!owned) { $('tabs').innerHTML = ''; $('status').textContent = ''; return notOwned(g); }
+  busy(true, `Opening ${g.name}…`, g.id);
   try { await load(first); } finally { busy(false); }
+}
+// The start-up scan did not find this game on any Steam library, and no folder is set for it.
+const openAnyway = new Set();
+function notOwned(g) {
+  const store = /^\d+$/.test(g.app_id) && g.app_id !== '0' ? `https://store.steampowered.com/app/${g.app_id}/` : '';
+  $('view').innerHTML = `<div class="empty"><h2 style="margin-top:0">You don't own ${esc(g.name)}</h2>
+    <p class="mut">It was not found on any Steam library on this PC, and no game folder is set for it.</p>
+    <p>${store ? `<a class="btn pri" href="${esc(store)}" target="_blank" rel="noopener">Steam store page</a> ` : ''}<button id="no-again">Look again</button>
+    <button id="no-open" title="Open it anyway, then set its folder under Settings">It is installed somewhere else</button></p></div>`;
+  $('no-again').onclick = guard(async () => {
+    GI.installed = await app('installs');
+    if (GI.installed[g.id] === false) return toast(`${g.name} is still not found.`);
+    await useGame(g.id, true);
+  });
+  $('no-open').onclick = guard(async () => { openAnyway.add(g.id); await useGame(g.id, true); });
 }
 // ---- Back / Forward ----
 // Every move to another game, playset or tab is one history entry (pushState); opening a mod only updates the entry (replaceState), so

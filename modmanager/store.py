@@ -33,6 +33,7 @@ TRASH_DEPTH = 10   # deleted playsets kept so Restore can bring them back
 SETTINGS_DEFAULTS = {"game_dir": "", "user_dir": "", "workshop_dir": "", "include_vanilla": True,
                      "setup_done": False, "steamcmd": "", "steam_user": "", "save_version_check": True,
                      "ui_scheme": "default", "ui_text": "normal", "ui_img": "normal", "rnw_dir": "",
+                     "speed256x": False, "speed256x_source": "",   # W&R: start Speed256x after Play (wrinject.py); off by default
                      "mod_updates_checked": 0}   # when the daily mod update check last asked Steam (unix time)
 UI_SCHEMES = ("default", "midnight", "parchment", "forest", "slate", "rose", "contrast")
 UI_TEXT = ("small", "normal", "large", "xlarge")

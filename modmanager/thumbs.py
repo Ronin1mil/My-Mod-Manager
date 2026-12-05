@@ -9,7 +9,7 @@ from pathlib import Path
 
 TYPES = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".webp": "image/webp", ".gif": "image/gif"}
 MAX_BYTES = 3 * 1024 * 1024
-NAMES = ("thumbnail", "preview", "cover", "icon")
+NAMES = ("thumbnail", "preview", "cover", "icon", "previewimage")   # previewimage.png: Workers & Resources' Workshop items
 FOLDERS = ("", ".metadata", "metadata")
 
 
