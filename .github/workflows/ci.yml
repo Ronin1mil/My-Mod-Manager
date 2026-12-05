@@ -45,7 +45,13 @@ jobs:
       - uses: actions/setup-python@v6
         with:
           python-version: ${{ matrix.py }}
-      - run: python -m unittest discover -s tests -v
+      - shell: bash
+        run: |
+          set -o pipefail
+          python -m unittest discover -s tests -v 2>&1 | tee unittest.log
+      - if: failure()   # each failing test also shows as an annotation (readable without signing in)
+        shell: bash
+        run: python tools/annotate_unittest.py unittest.log
 
   lint:
     name: Lint (pyflakes)
