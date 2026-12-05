@@ -65,6 +65,7 @@ jobs:
     runs-on: ubuntu-24.04
     env:
       BROWSER: "true"  # a steam:// URL must never open anything on a CI machine
+      NODE_OPTIONS: --import ./tests/e2e/ci-annotate.mjs   # a failing test's error also shows as an annotation (readable without sign-in)
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-python@v6
