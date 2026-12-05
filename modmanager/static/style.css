@@ -296,3 +296,12 @@ button#launch.pri:hover:not(:disabled){filter:brightness(1.2);border-color:#fff}
 .cf-tools{display:flex;gap:10px;align-items:center;margin:6px 0 10px}.cf-tools select{max-width:320px}
 a.btn{display:inline-block;font:inherit;color:inherit;background:var(--panel);border:1px solid var(--line);border-radius:6px;padding:5px 10px;text-decoration:none;cursor:pointer}a.btn:hover{border-color:var(--acc)}
 .srow input[type=radio]{flex:none;width:20px;height:20px;margin:0;accent-color:var(--acc);cursor:pointer}
+
+/* W&R Graphics settings: laid out like the game's setup menu (two framed groups side by side) */
+.gfx-cols{display:grid;grid-template-columns:1fr 1fr;gap:14px}
+@media (max-width:640px){.gfx-cols{grid-template-columns:1fr}}
+.gfx-grp{border:1px solid var(--line);border-radius:6px;padding:8px 14px 12px;margin:0}
+.gfx-grp legend{padding:0 6px;color:var(--acc);font-weight:600;letter-spacing:.04em}
+.gfx-row{display:flex;align-items:center;justify-content:space-between;gap:12px;margin:7px 0;color:var(--ink);font-size:14.5px}
+.gfx-row select{min-width:9.5em}
+.gfx-quick{display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin:4px 0 10px}

@@ -6,6 +6,8 @@ JSON over HTTP on `127.0.0.1` (default port 8765). Everything is same-origin onl
 | Route | |
 |---|---|
 | `GET /api/games` | games (id, name, app id, load file, theme, verified), app version, app settings, last known update result |
+| `GET /api/selfcheck` | what works and what does not, changing nothing -> `{version, build, status: ok/warn/fail, count: {ok, warn, fail}, checks: [{name, status, detail}] (app data folder, Python), games: [{id, name, on_this_pc, opened, checks?}], errors_logged, errors_log}`. Only games already opened get `checks` (install, user and Workshop folders, mods found, load file, playsets file, what Play starts; W&R also config.ini and Speed256x) |
+| `GET /api/installs` | scans every Steam library again for the built-in games ("Look again" on the not-on-this-PC page) -> which are installed |
 | `POST /api/custom-games` | (beta) `{game: {...}, id?}` adds a game or, with `id`, replaces one you added; the fields are checked (docs/20) -> the games list plus `id` |
 | `POST /api/custom-games/remove` | (beta) `{id, erase_data?}` forgets a game you added; its saved playsets stay unless `erase_data` |
 | `POST /api/settings` | `{auto_update_check?, dismissed_update?, last_game?, sidebar_width?}` (validated; unknown keys 400; `sidebar_width` is 0 = the usual width, or 200 to 600 pixels) |
@@ -36,6 +38,7 @@ JSON over HTTP on `127.0.0.1` (default port 8765). Everything is same-origin onl
 | `GET thumb/<mod id>` | the mod's own picture (png/jpg/webp/gif, 3 MB cap, links not followed); `204` when it has none; cached 5 min (ETag) |
 | `GET logo` | the user's own logo image, 404 if none |
 | `POST paths` | `{game_dir?, user_dir?, workshop_dir?, include_vanilla?, steamcmd?, steam_user?}` (validated; sets `setup_done`) |
+| `POST wrsr-graphics` | W&R only. `{action: read}` -> `{settings: [{key, label, section, kind, value, choices}], resolution, resolutions, language, languages, exe, exes, file, made}`; `{action: save, exe?, values: {KEY: number, RESOLUTION: "WxH", LANGUAGE2}}` writes only those keys of `media_soviet/config.ini` (values must be the setup menu's choices) and sets which program Play starts (`SOVIET64.exe` DirectX 11.1 or `SOVIET.exe` 11.0) |
 | `POST speed256x` | W&R only. `{action: status}` -> `{on, installed, sha256, source, folder, ini, speeds, last}`; `{action: set, on?, source?}` (source: a full folder path, never under a `workshop` folder); `{action: install}` copies `Speed256x.dll` (+ `Speed256x.ini` only if there is none yet) into `<config>/wrsr/speed256x/`; `{action: ini, values: {speed, turbo, auto_stop, stop_*...}}` edits only those keys. W&R `launch` replies `speed256x: true` when the injector started; `last` holds its result |
 | `POST skip-setup` · `POST rescan` | remember "skip" · rescan mods (body `{"light": true}`, sent when the window gets focus: keeps everything already worked out if no mod changed; `state.scan_gen` grows whenever the mods changed) |
 | `POST playsets` | `{name, mods?}` -> `{id}` |

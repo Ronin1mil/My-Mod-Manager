@@ -5,7 +5,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from modmanager import detect, games, wrsr
+from modmanager import wrgraphics, detect, games, wrsr
 from modmanager.library import Library
 from modmanager.server import GameApp
 from modmanager.store import Store
@@ -289,6 +289,51 @@ class App(unittest.TestCase):
         self.assertEqual((res["via"], res["written"]), ("steam", 1))
         self.assertTrue(self.root.joinpath(*wrsr.PARKED, "b").is_dir())
         self.assertTrue(self.app.mods["local:b"]["parked"])
+
+    def test_play_starts_the_game_program_directly_without_the_setup_menu(self):
+        (self.root / "SOVIET64.exe").write_bytes(b"MZ")
+        (self.root / "SOVIET.exe").write_bytes(b"MZ")
+        pid = self.app.store.create("T", ["local:a"], [])
+        self.assertIn("SOVIET64.exe (directly", self.app._play_via())
+        with mock.patch("modmanager.launch.subprocess.Popen") as popen,                 mock.patch("modmanager.launch.webbrowser.open") as opened:
+            res = self.app.launch(pid)
+            self.app.wrsr_graphics({"action": "save", "exe": "SOVIET.exe", "values": {}})
+            self.app.launch(pid)
+        opened.assert_not_called()
+        self.assertEqual(res["via"], "exe")
+        first, second = (c.args[0][0] for c in popen.call_args_list)
+        self.assertEqual((Path(first).name, Path(second).name), ("SOVIET64.exe", "SOVIET.exe"))
+        self.assertEqual(popen.call_args.kwargs["cwd"], str(self.root))
+        self.assertEqual(popen.call_args.kwargs["env"]["SteamAppId"], "784150")
+
+    def test_a_missing_chosen_program_falls_back(self):
+        (self.root / "SOVIET64.exe").write_bytes(b"MZ")
+        self.app.store.update_settings(wrsr_exe="SOVIET.exe")
+        self.assertEqual(Path(self.app._wrsr_exe()).name, "SOVIET64.exe")
+        (self.root / "SOVIET64.exe").unlink()
+        self.assertIsNone(self.app._wrsr_exe())   # neither there: through Steam
+        with self.assertRaises(ValueError):
+            self.app.store.update_settings(wrsr_exe="evil.exe")
+        with self.assertRaises(ValueError):
+            self.app.wrsr_graphics({"action": "save", "exe": "SOVIET32.exe"})
+
+    def test_speed256x_is_not_started_with_directx_11_0(self):
+        (self.root / "SOVIET.exe").write_bytes(b"MZ")
+        self.app.store.update_settings(wrsr_exe="SOVIET.exe", speed256x=True)
+        pid = self.app.store.create("T", ["local:a"], [])
+        with mock.patch("modmanager.launch.subprocess.Popen"),                 mock.patch("modmanager.wrinject.dll_path", return_value=Path("x.dll")),                 mock.patch("modmanager.wrinject.start_background") as bg:
+            res = self.app.launch(pid)
+        bg.assert_not_called()
+        self.assertFalse(res["speed256x"])
+        self.assertTrue(any("DirectX 11.1" in n for n in res["notes"]))
+
+    def test_graphics_settings_read_and_save(self):
+        g = self.app.wrsr_graphics({"action": "read"})
+        self.assertEqual(g["exe"], "SOVIET64.exe")
+        self.assertIn("GRAPHIC_SHADOWDETAIL", [s["key"] for s in g["settings"]])
+        self.app.wrsr_graphics({"action": "save", "values": {"GRAPHIC_SHADOWDETAIL": 4, "RESOLUTION": "2560x1440"}})
+        cur = wrgraphics.parse(self.root.joinpath(*wrsr.GAME_CONFIG).read_bytes())
+        self.assertEqual((cur["GRAPHIC_SHADOWDETAIL"], cur["RESOLUTIONX"], cur["RESOLUTIONY"]), (4, 2560, 1440))
 
     def test_install_and_uninstall_say_what_to_do_instead(self):
         with self.assertRaises(ValueError):

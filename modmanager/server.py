@@ -1199,7 +1199,9 @@ class GameApp:
 
     def _play_via(self):
         if self.game.kind == "wrsr" and not self.game_exe:
-            return "Steam (steam://run/%s), which asks DirectX 11 or 11.1" % self.game.app_id
+            exe = self._wrsr_exe()
+            return (f"{exe} (directly, without the game's setup menu; Graphics settings changes it)" if exe
+                    else "Steam (steam://run/%s), which shows the game's setup menu" % self.game.app_id)
         if self.game.kind == "modules" or self.game_exe:
             return "the game executable you set" if self.game_exe else "the game executable"
         exe, args = self._play_exe()
@@ -1274,7 +1276,7 @@ class GameApp:
 
     def _launch_wrsr(self, pid, ps, only):
         """Workers & Resources: move local mod folders in or out of workshop_wip to match the playset (wrsr.apply), then
-        start the game through Steam, which shows its DirectX 11 / 11.1 picker (or the executable set with --game-exe)."""
+        start the game's program directly (_wrsr_exe), so the game's own setup menu does not show."""
         if not self.game_root:
             raise ValueError(f"The {self.game.name} install folder is not set. Open Settings → Game.")
         ids, problems = self._chosen(pid, only)
@@ -1290,14 +1292,18 @@ class GameApp:
         if res["moved"]:
             self.rescan()
         played_at = time.time()
-        out = launch.start(self.game, self.game_exe or None, launch.validate_launch_args(ps["launch_args"]))
-        gamelog.log(self.game.id, f"started the game: {out}")
+        exe = self._wrsr_exe()
+        out = launch.start(self.game, exe, launch.validate_launch_args(ps["launch_args"]))
+        gamelog.log(self.game.id, f"started the game: {out}" + (f" ({exe})" if exe else ""))
         from . import wrinject
         s256 = False
         if self.store.settings()["speed256x"]:   # off by default; Settings → Playing → Speed256x
             dll = wrinject.dll_path(self.cfg)
             running = getattr(self, "_s256_thread", None)
-            if dll and running is not None and running.is_alive():
+            if dll and exe and Path(exe).name.lower() != wrinject.EXE_NAME.lower():
+                notes.append(f"Speed256x works with {wrinject.EXE_NAME} (DirectX 11.1) only; not started. "
+                             "Graphics settings → DirectX 11.1 to use it.")
+            elif dll and running is not None and running.is_alive():
                 notes.append("Speed256x: still waiting for the game from the last Play; not started twice.")
             elif dll:
                 self.speed256x_last = {"at": time.time(), "msg": "waiting for the game window", "done": False}
@@ -1310,6 +1316,84 @@ class GameApp:
                 notes.append("Speed256x is on but not installed: Settings → Playing → Install.")
         return {"written": len(res["on"]), "file": "workshop_wip", "saves": None, "partial": only is not None,
                 "problems": problems, "notes": notes, "speed256x": s256, **out}
+
+    def selfcheck(self):
+        """What works for this game and what does not, without changing anything (GET /api/selfcheck).
+        -> [{name, status: ok | warn | fail, detail}]"""
+        out = []
+
+        def add(name, status, detail):
+            out.append({"name": name, "status": status, "detail": detail})
+
+        def folder(name, p, need, why):
+            if p and Path(p).is_dir():
+                add(name, "ok", str(p))
+            else:
+                add(name, "fail" if need else "warn", f"{why}: {p}" if p else f"not set ({why})")
+
+        g = self.game
+        folder("install folder", self.game_root, g.kind in ("wrsr", "modules"),
+               "needed to play" if g.kind in ("wrsr", "modules") else "only for the version and base-game comparison")
+        if g.kind != "wrsr":
+            folder("user folder", self.user_dir, True, "where the game reads its mod list")
+        folder("Workshop folder", self.workshop_dir, False, "Workshop mods are not listed without it")
+        add("mods found", "ok" if self.mods else "warn", f"{len(self.mods)} mods" if self.mods else "no mods found")
+        if g.kind == "paradox" and self.user_dir:
+            lf = Path(self.user_dir) / g.load_file
+            add("load file", "ok" if lf.is_file() else "warn",
+                str(lf) if lf.is_file() else f"{lf} is not there yet (written at the first Play)")
+        try:
+            n = len(self.store.data["playsets"])
+            add("playsets file", "ok", f"{n} playsets in {self.store.path}")
+        except Exception as e:   # pragma: no cover - a broken store would have failed at start-up
+            add("playsets file", "fail", str(e))
+        if g.kind == "wrsr" and self.game_root:
+            from . import wrgraphics, wrinject
+            cfg = wrgraphics.config_path(self.game_root)
+            add("config.ini", "ok" if cfg.is_file() else "warn",
+                str(cfg) if cfg.is_file() else f"{cfg} is not there yet (the game makes it at its first start)")
+            exe = self._wrsr_exe()
+            add("Play starts", "ok" if exe else "warn", exe or "the game program is not in the install folder: Play goes through Steam")
+            if self.store.settings()["speed256x"]:
+                dll = wrinject.dll_path(self.cfg)
+                add("Speed256x", "ok" if dll else "fail", str(dll) if dll else "on but not installed (Settings → Playing)")
+        elif g.kind == "paradox" or self.game_exe:
+            exe, args = self._play_exe()
+            add("Play starts", "ok", " ".join([exe, *args]) if exe else self._play_via())
+            if exe and not Path(exe).is_file():
+                out[-1].update(status="fail", detail=f"{exe} does not exist")
+        return out
+
+    def _wrsr_exe(self):
+        """The program W&R's Play starts: the one set with --game-exe, else the one chosen in Graphics settings
+        (SOVIET64.exe, DirectX 11.1, unless changed) started directly, so the game's setup menu does not show.
+        None (start through Steam) only when that program is not in the game folder."""
+        if self.game_exe:
+            return self.game_exe
+        from . import wrgraphics
+        name = self.store.settings().get("wrsr_exe") or wrgraphics.DEFAULT_EXE
+        for n in (name, wrgraphics.DEFAULT_EXE):
+            p = Path(self.game_root) / n if self.game_root else None
+            if p and p.is_file():
+                return str(p)
+        return None
+
+    def wrsr_graphics(self, b):
+        """W&R Graphics settings (the choices of the game's own setup menu): {action: read | save, values, exe}."""
+        from . import wrgraphics
+        if self.game.kind != "wrsr":
+            raise ValueError("Graphics settings are only for Workers & Resources.")
+        if not self.game_root:
+            raise ValueError(f"The {self.game.name} install folder is not set. Open Settings → Game.")
+        if b.get("action", "read") == "save":
+            if "exe" in b:
+                if b["exe"] not in wrgraphics.EXES:
+                    raise ValueError("Pick DirectX 11.1 or 11.0.")
+                self.store.update_settings(wrsr_exe=b["exe"])
+            changed = wrgraphics.write(self.game_root, b.get("values") or {})
+            gamelog.log(self.game.id, f"graphics settings saved to config.ini: {', '.join(changed) or 'nothing changed'}; "
+                        f"Play starts {self.store.settings()['wrsr_exe']}")
+        return wrgraphics.read(self.game_root, self.store.settings().get("wrsr_exe"))
 
     def speed256x(self, b):
         """W&R Speed256x panel: {action: status | set | install | ini}."""
@@ -1553,6 +1637,37 @@ class Hub:
                 "custom_games": self.custom.defs, "game_templates": customgames.TEMPLATES,
                 "version": __version__, "build": BUILD, "mode": os.environ.get("MODMANAGER_MODE", ""), "ready": self.ready, "settings": s, "update": self._update_cache[1] if self._update_cache else None,
                 "update_pending": self.update_pending, "shortcut": self.shortcut_info(), "launcher": self.launcher_info()}
+
+    def selfcheck(self):
+        """GET /api/selfcheck: one report of what works, changing nothing. Games not opened yet are not opened (that
+        reads every mod folder); for them only "on this PC" from the install scan is given."""
+        import sys
+        checks = []
+        cfg = config_dir()
+        try:
+            cfg.mkdir(parents=True, exist_ok=True)
+            probe = cfg / ".selfcheck-probe"
+            probe.write_text("x", encoding="utf-8")
+            probe.unlink()
+            checks.append({"name": "app data folder", "status": "ok", "detail": str(cfg)})
+        except OSError as e:
+            checks.append({"name": "app data folder", "status": "fail", "detail": f"{cfg} is not writable: {e}"})
+        checks.append({"name": "Python", "status": "ok" if sys.version_info >= (3, 8) else "fail", "detail": sys.version.split()[0]})
+        inst = dict(self._installs or {})
+        games = []
+        for gid, g in list(self.games.items()):
+            row = {"id": gid, "name": g.name, "on_this_pc": inst.get(gid), "opened": gid in self.apps}
+            if gid in self.apps:
+                try:
+                    row["checks"] = self.apps[gid].selfcheck()
+                except Exception as e:
+                    row["checks"] = [{"name": "self-check", "status": "fail", "detail": f"{type(e).__name__}: {e}"}]
+            games.append(row)
+        every = checks + [c for r in games for c in r.get("checks", [])]
+        count = {k: sum(1 for c in every if c["status"] == k) for k in ("ok", "warn", "fail")}
+        return {"version": __version__, "build": BUILD, "status": "fail" if count["fail"] else "warn" if count["warn"] else "ok",
+                "count": count, "checks": checks, "games": games, "errors_logged": self.client_errors,
+                "errors_log": str(errorlog.log_path())}
 
     def shortcut_info(self):
         return {"supported": shortcut.supported(), "exists": shortcut.supported() and shortcut.exists(), "path": str(shortcut.path()),
@@ -1962,6 +2077,8 @@ def make_handler(hub):
                 parts, app = self._route()
                 if parts == ["api", "games"]:
                     return self._send(200, hub.index())
+                if parts == ["api", "selfcheck"]:
+                    return self._send(200, hub.selfcheck())
                 if parts == ["api", "installs"]:   # "Look again" on the not-on-this-PC page
                     return self._send(200, hub.scan_installs())
                 if parts == ["api", "rescan-progress"]:
@@ -2109,6 +2226,8 @@ def make_handler(hub):
                     return self._send(200, app.state())
                 if parts == ["api", "speed256x"]:
                     return self._send(200, app.speed256x(b))
+                if parts == ["api", "wrsr-graphics"]:
+                    return self._send(200, app.wrsr_graphics(b))
                 if len(parts) == 3 and parts[:2] == ["api", "rnw"]:
                     return self._send(200, self._rnw(app, parts[2], b))
                 if parts == ["api", "fav-mod"]:

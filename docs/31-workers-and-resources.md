@@ -3,7 +3,14 @@
 ## Start
 1. Run the app, pick **Workers & Resources** at the top left.
 2. Pick a playset on the left, press **Play**.
-3. Steam asks **DirectX 11 or 11.1**: pick **11.1** (Windows 10/11). Low FPS? Try 11 ("Win 7").
+3. The game starts straight away: no setup menu. Ronin starts `SOVIET64.exe` (DirectX 11.1) itself.
+
+## Graphics… (next to Play)
+The game's own setup menu, inside Ronin. Same choices, written to `media_soviet\config.ini` (only those lines).
+- **Display Settings:** Version (DirectX 11.1 = `SOVIET64.exe`, 11.0 = `SOVIET.exe`; low FPS on 11.1 → try 11.0), Resolution, Monitor, Windowed, V-Sync, Language.
+- **Quality Settings:** Draw Distance, Shadow Quality, Particles, Trees, Terrain Depth, Depth of Field, Clouds, Ambient Occlusion, Grass, Anti-Aliasing. **Quick: Low / Normal / High / Very High** sets them all at once (Ronin's own presets).
+- **Save**, or **▶ Play and save**. Close the game first: it writes config.ini again when it quits.
+- Speed256x needs DirectX 11.1.
 
 ## Playsets
 A playset = which mods are on. The game itself has no such list: it loads every subscribed item.

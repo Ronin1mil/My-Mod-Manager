@@ -157,8 +157,9 @@ IMPERATOR = Game(
 # media_soviet/config.ini and log.html there, nothing in Documents or AppData). Local mods are folders in
 # media_soviet/workshop_wip, each with a workshopconfig.ini; the game loads every folder there and every subscribed
 # Workshop item. A playset switches a local mod off by moving its folder to media_soviet/workshop_wip_ronin_off
-# (wrsr.py); Workshop items: DISABLESUBSCRIBED 1 in config.ini plus a junction per chosen item. Play goes through
-# Steam so its DirectX 11 / 11.1 launch-option picker still shows (docs/02-game-notes.md).
+# (wrsr.py); Workshop items: DISABLESUBSCRIBED 1 in config.ini plus a junction per chosen item. Play starts
+# SOVIET64.exe (DirectX 11.1) or SOVIET.exe (11.0) directly, without the game's setup menu that Steam would show; the
+# menu's choices are in Ronin's Graphics settings (wrgraphics.py, docs/02-game-notes.md).
 WRSR = Game(
     id="wrsr", name="Workers & Resources: Soviet Republic", app_id="784150", user_dir_name="media_soviet",
     user_parent="", install_dir_name="SovietRepublic", install_marker=("media_soviet", "shaders_d3d11"),

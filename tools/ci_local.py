@@ -35,6 +35,9 @@ def redact(text):
     return text
 
 
+LOCAL_ONLY_E2E = ("tests/e2e/wr-graphics.mjs",)
+
+
 def e2e_commands():
     """The browser tests in the order ci.yml runs them: [(label, extra env, script path)]"""
     text = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
@@ -43,6 +46,8 @@ def e2e_commands():
         env = dict(kv.split("=", 1) for kv in m.group(1).split())
         label = " ".join([*(f"{k}={v}" for k, v in env.items()), m.group(2)])
         out.append((label, env, m.group(2)))
+    for script in LOCAL_ONLY_E2E:   # browser tests that run here only, never on CI
+        out.append((script + " (local only)", {}, script))
     return out
 
 

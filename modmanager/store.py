@@ -34,6 +34,7 @@ SETTINGS_DEFAULTS = {"game_dir": "", "user_dir": "", "workshop_dir": "", "includ
                      "setup_done": False, "steamcmd": "", "steam_user": "", "save_version_check": True,
                      "ui_scheme": "default", "ui_text": "normal", "ui_img": "normal", "rnw_dir": "",
                      "speed256x": False, "speed256x_source": "",   # W&R: start Speed256x after Play (wrinject.py); off by default
+                     "wrsr_exe": "SOVIET64.exe",   # W&R: the program Play starts (wrgraphics.EXES: DirectX 11.1 or 11.0)
                      "mod_updates_checked": 0}   # when the daily mod update check last asked Steam (unix time)
 UI_SCHEMES = ("default", "midnight", "parchment", "forest", "slate", "rose", "contrast")
 UI_TEXT = ("small", "normal", "large", "xlarge")
@@ -120,6 +121,8 @@ class Store:
             if k not in SETTINGS_DEFAULTS or not isinstance(v, type(SETTINGS_DEFAULTS[k])):
                 raise ValueError(f"Invalid setting '{k}'.")
             if isinstance(v, str) and len(v) > 1000:
+                raise ValueError(f"Invalid value for '{k}'.")
+            if k == "wrsr_exe" and v not in ("SOVIET64.exe", "SOVIET.exe"):
                 raise ValueError(f"Invalid value for '{k}'.")
             if (k == "ui_scheme" and v not in UI_SCHEMES) or (k == "ui_text" and v not in UI_TEXT) or (k == "ui_img" and v not in UI_IMG):
                 raise ValueError(f"Invalid value for '{k}'.")

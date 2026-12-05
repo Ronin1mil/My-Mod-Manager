@@ -2594,6 +2594,53 @@ $('launchpart').onclick = guard(async () => {
   check(); d.showModal();
 });
 
+// W&R: Play starts the game's program directly, so the game's own setup menu (SETUPAPPLICATION SOVIET.exe, what Steam
+// shows) is skipped. This dialog offers the same choices and writes them to media_soviet/config.ini (wrgraphics.py).
+const GFX_QUICK = {   // the in-game "Quick quality settings" idea: one click sets every quality list
+  Low: {GRAPHIC_DRAWDISTANCE: 3000, GRAPHIC_SHADOWDETAIL: 1, GRAPHIC_SMOOTHPARTICLES: 0, GRAPHIC_TREEDETAIL: 0, GRAPHIC_TERRAINDETAIL: 0, GRAPHIC_DOFDETAIL: 0, GRAPHIC_CLOUDSDETAIL: 1, GRAPHIC_SSAO: 0, GRAPHIC_GRASS: 0, GRAPHIC_AA: 0},
+  Normal: {GRAPHIC_DRAWDISTANCE: 4500, GRAPHIC_SHADOWDETAIL: 2, GRAPHIC_SMOOTHPARTICLES: 0, GRAPHIC_TREEDETAIL: 1, GRAPHIC_TERRAINDETAIL: 1, GRAPHIC_DOFDETAIL: 1, GRAPHIC_CLOUDSDETAIL: 2, GRAPHIC_SSAO: 1, GRAPHIC_GRASS: 1, GRAPHIC_AA: -1},
+  High: {GRAPHIC_DRAWDISTANCE: 7000, GRAPHIC_SHADOWDETAIL: 3, GRAPHIC_SMOOTHPARTICLES: 1, GRAPHIC_TREEDETAIL: 2, GRAPHIC_TERRAINDETAIL: 2, GRAPHIC_DOFDETAIL: 1, GRAPHIC_CLOUDSDETAIL: 2, GRAPHIC_SSAO: 2, GRAPHIC_GRASS: 1, GRAPHIC_AA: -1},
+  'Very High': {GRAPHIC_DRAWDISTANCE: 7000, GRAPHIC_SHADOWDETAIL: 4, GRAPHIC_SMOOTHPARTICLES: 1, GRAPHIC_TREEDETAIL: 2, GRAPHIC_TERRAINDETAIL: 2, GRAPHIC_DOFDETAIL: 1, GRAPHIC_CLOUDSDETAIL: 3, GRAPHIC_SSAO: 2, GRAPHIC_GRASS: 2, GRAPHIC_AA: -1},
+};
+async function wrGraphics() {
+  const g = await api('wrsr-graphics', {action: 'read'});
+  const d = $('dlg'); if (d.open) d.close();
+  d.className = 'mid'; d.style.width = 'min(860px,96vw)';
+  const sel = (id, opts, v) => `<select id="${id}">${opts.map(o => `<option value="${esc(String(o.value))}" ${String(o.value) === String(v) ? 'selected' : ''}${o.found === false ? ' disabled' : ''}>${esc(o.label)}${o.found === false ? ' (not in the game folder)' : ''}</option>`).join('')}</select>`;
+  const row = (label, ctl) => `<label class="gfx-row"><span>${esc(label)}</span>${ctl}</label>`;
+  const one = s => row(s.label, s.kind === 'check' ? `<input type="checkbox" data-gfx="${s.key}" ${s.value ? 'checked' : ''}>`
+    : sel('gfx-' + s.key, s.choices, s.value).replace('<select ', `<select data-gfx="${s.key}" `));
+  const part = sec => g.settings.filter(s => s.section === sec).map(one).join('');
+  d.innerHTML = `<h2 style="margin-top:0">Workers &amp; Resources: Soviet Republic setup</h2>
+    <p class="mut" style="margin-top:0">The same choices as the game's own setup menu. ▶ Play starts the game directly, so that menu no longer shows; change them here.${g.made ? ' (The game has not made its config.ini yet: saving makes it from the defaults.)' : ''}</p>
+    <div class="gfx-cols">
+      <fieldset class="gfx-grp"><legend>Display Settings</legend>
+        ${row('Version', sel('gfx-exe', g.exes, g.exe))}
+        ${row('Resolution', sel('gfx-res', g.resolutions.map(r => ({value: r, label: r.replace('x', ' × ')})), g.resolution))}
+        ${part('display')}
+        ${row('Language', sel('gfx-lang', g.languages, g.language))}
+      </fieldset>
+      <fieldset class="gfx-grp"><legend>Quality Settings</legend>
+        <div class="gfx-quick"><span class="mut">Quick:</span>${Object.keys(GFX_QUICK).map(k => `<button type="button" class="sm" data-quick="${k}">${k}</button>`).join('')}</div>
+        ${part('quality')}
+      </fieldset>
+    </div>
+    <p class="mut" style="font-size:13px;margin:10px 0 0">Saved to <code>${esc(g.file)}</code>. Only these lines change. Close the game first: it writes the file again when it quits.</p>
+    <div class="dlg-btns"><span></span><span><button id="gfx-x">Cancel</button> <button id="gfx-save">Save</button> <button id="gfx-play" class="pri">▶ Play and save</button></span></div>`;
+  d.querySelectorAll('[data-quick]').forEach(b => b.onclick = () => Object.entries(GFX_QUICK[b.dataset.quick]).forEach(([k, v]) => { const e = d.querySelector(`select[data-gfx="${k}"]`); if (e) e.value = String(v); }));
+  const save = async () => {
+    const values = {RESOLUTION: $('gfx-res').value, LANGUAGE2: $('gfx-lang').value};
+    d.querySelectorAll('[data-gfx]').forEach(e => values[e.dataset.gfx] = e.type === 'checkbox' ? (e.checked ? 1 : 0) : Number(e.value));
+    return api('wrsr-graphics', {action: 'save', exe: $('gfx-exe').value, values});
+  };
+  $('gfx-x').onclick = () => d.close();
+  $('gfx-save').onclick = guard(async () => { await save(); d.close(); toast('Graphics settings saved. Play uses them.'); });
+  $('gfx-play').onclick = guard(async () => { await save(); d.close(); $('launch').click(); });
+  d.addEventListener('close', () => { d.style.width = ''; }, {once: true});
+  d.showModal();
+}
+$('wrgfx').onclick = guard(wrGraphics);
+
 // Play asks where the saves come from: always for games that prompt (Victoria 3), and for any other game when this playset
 // has a save folder of its own that is still empty while saves exist elsewhere (otherwise the game starts with no saves).
 async function asksAboutSaves(p) {
@@ -2620,7 +2667,7 @@ $('launch').onclick = guard(async () => {
   if (errs && !confirm(`This playset has ${errs} error${errs === 1 ? '' : 's'} (see Warnings). Launch anyway?`)) return;
   const r = await launchCall(p, {}); if (!r) return;
   if (r.speed256x) s256Follow(Date.now() / 1000 - 2);
-  toast((r.file === 'command line' ? `Started ${GNAME()} with ${r.written} module${r.written === 1 ? '' : 's'}.` : `Wrote ${r.written} mods to ${r.file} and started ${GNAME()}${r.via === 'steam' ? ' through Steam' : ''}.`) +
+  toast((r.file === 'command line' ? `Started ${GNAME()} with ${r.written} module${r.written === 1 ? '' : 's'}.` : `Wrote ${r.written} mods to ${r.file} and started ${GNAME()}${r.via === 'steam' ? ' through Steam' : ''}.`) + (r.notes && r.notes.length && S.game.kind === 'wrsr' ? ' ' + r.notes.join(' ') : '') +
     (!r.saves ? '' : r.saves.startsWith('linked_after_backup') ? ' Your old save folder was kept as a backup.'
       : r.saves.startsWith('linked') || r.saves === 'already' ? ' This playset uses its own saves.'
       : r.saves.startsWith('unlinked') || r.saves === 'restored' ? " Back on the game's own saves." : ''));
@@ -2683,6 +2730,7 @@ async function useGame(id, first) {
   $('view').innerHTML = ''; $('pslist').innerHTML = ''; $('psfixed').innerHTML = ''; $('title').textContent = g.name; $('drawer').className = '';   // nothing of the game just left stays on screen
   const owned = !(GI.installed && GI.installed[id] === false && !openAnyway.has(id));
   document.body.classList.toggle('notowned', !owned);   // no Play, tabs or playset buttons for a game that is not here
+  $('wrgfx').hidden = (g.kind || '') !== 'wrsr';
   if (!owned) { $('tabs').innerHTML = ''; $('status').textContent = ''; return notOwned(g); }
   busy(true, `Opening ${g.name}…`, g.id);
   try { await load(first); } finally { busy(false); }
