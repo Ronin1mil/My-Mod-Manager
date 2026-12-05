@@ -65,7 +65,6 @@ jobs:
     runs-on: ubuntu-24.04
     env:
       BROWSER: "true"  # a steam:// URL must never open anything on a CI machine
-      NODE_OPTIONS: --import ./tests/e2e/ci-annotate.mjs   # a failing test's error also shows as an annotation (readable without sign-in)
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-python@v6
@@ -75,6 +74,9 @@ jobs:
         with:
           node-version: 22
       - run: npm install --no-save playwright && npx playwright install --with-deps chromium
+      # from here on a failing test's error also shows as an annotation (readable without signing in); set after
+      # checkout because the job's own Node actions must not load a file that is not there yet
+      - run: echo "NODE_OPTIONS=--import $GITHUB_WORKSPACE/tests/e2e/ci-annotate.mjs" >> "$GITHUB_ENV"
       - run: node tests/e2e/ui.mjs
       - run: GAME=ck3 node tests/e2e/ui.mjs
       - run: node tests/e2e/order.mjs
